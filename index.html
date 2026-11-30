@@ -836,7 +836,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-11-30a';
+const APP_VERSAO='2026-11-30b';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -3815,9 +3815,11 @@ window.avancarEtapa=avancarEtapa;
 window.avancarEtapaFollowup=avancarEtapa;
 
 // ─── MODAL LISTA DE LEADS CLICÁVEL ───
-window.abrirListaLeads = function(leadIds, titulo) {
+// modo opcional: 'qualif' (mostra e ordena pela data em que se qualificou) ou 'fech' (pela data de fechamento do contrato)
+window.abrirListaLeads = function(leadIds, titulo, modo) {
+  const dataModo = l => modo==='qualif' ? entrouQualificadoEm(l) : modo==='fech' ? getDataFechamento(l) : chegadaLead(l);
   const leads = leadIds.map(id => allLeads.find(l => l.id === id)).filter(Boolean)
-    .sort((a,b) => (chegadaLead(b)?.getTime()||0) - (chegadaLead(a)?.getTime()||0));
+    .sort((a,b) => (dataModo(b)?.getTime()||0) - (dataModo(a)?.getTime()||0));
   document.getElementById('lead-list-title').textContent = titulo + ` (${leads.length})`;
   const el = document.getElementById('lead-list-content');
   if (!leads.length) {
@@ -3834,6 +3836,7 @@ window.abrirListaLeads = function(leadIds, titulo) {
             ${l.tipo ? `<span class="tipo-tag tipo-${l.tipo==='SM'?'sm':'geral'}">${l.tipo==='SM'?'SM':'Geral'}</span>` : ''}
             <span class="status-pill" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>
             <span class="llist-resp">${l.assignee || '—'}</span>
+            ${modo ? eventoListaHTML(l, modo) : ''}
             ${chegadaListaHTML(l)}
           </div>
         </div>
@@ -3854,6 +3857,13 @@ function chegadaListaHTML(l){
   const rel=dias<=0?'hoje':dias===1?'ontem':`há ${dias} dias`;
   return `<span class="llist-cheg" title="Data e hora em que o lead entrou em contato">📅 Chegou em ${data} às ${horaStr(d)} (${rel})</span>`;
 }
+// Data do evento na lista: "✅ Qualificado em 25/11/26" ou "🤝 Contrato fechado em 25/11/26"
+function eventoListaHTML(l, modo){
+  const d = modo==='qualif' ? entrouQualificadoEm(l) : getDataFechamento(l);
+  const txt = modo==='qualif' ? '✅ Qualificado em' : '🤝 Contrato fechado em';
+  const desq = modo==='qualif' && desqualificouDepois(l) ? ' <span class="tag-desq-depois">desqualificado depois</span>' : '';
+  return `<span class="llist-evento">${txt} ${d && !isNaN(d) ? formatDate(d) : 'data não registrada'}</span>${desq}`;
+}
 window.fecharListaLeads = () => document.getElementById('modal-lead-list').style.display = 'none';
 
 // Abrir lista a partir dos cards de métricas do dashboard (filtra pelo mês atual)
@@ -3869,7 +3879,7 @@ window.abrirMetricaLeads = function(status) {
       const d = getDataFechamento(l);
       return d && d >= ini && d <= fim;
     });
-    abrirListaLeads(leads.map(l => l.id), `Contrato Fechado — ${periodoLabel}`);
+    abrirListaLeads(leads.map(l => l.id), `Contrato Fechado — ${periodoLabel}`, 'fech');
     return;
   }
   let leads = allLeads.filter(l => {
@@ -4436,32 +4446,50 @@ function getFunilStatusCounts(leads){
 function getLeadsFiltrados(semStatus){
   const statusF=semStatus?'TODOS':(relKpiFilter||document.getElementById('rel-status')?.value||'TODOS');
   const{ini,fim}=getRelDateRange();
+  // Qualificados e Contratos seguem a data do evento (qualificação / fechamento), não a data de chegada
+  if(statusF==='QUALIFICADO_OU_POSTERIOR')return qualificadosPeriodo();
+  if(statusF==='CONTRATO FECHADO')return contratosFechadosPeriodo();
   let leads=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=ini&&d<=fim;});
-  if(statusF==='QUALIFICADO_OU_POSTERIOR')leads=leads.filter(l=>isQualificadoOuPosterior(l.status));
-  else if(statusF!=='TODOS')leads=leads.filter(l=>l.status===statusF);
+  if(statusF!=='TODOS')leads=leads.filter(l=>l.status===statusF);
   return leads;
 }
+// Leads que ENTRARAM em Qualificado no período (mesmo que tenham chegado antes), do mais recente para o mais antigo
+function qualificadosPeriodo(){
+  const{ini,fim}=getRelDateRange();
+  return allLeads.filter(l=>{const d=entrouQualificadoEm(l);return d&&d>=ini&&d<=fim;})
+    .sort((a,b)=>entrouQualificadoEm(b)-entrouQualificadoEm(a));
+}
+// Contratos FECHADOS no período (mesmo que o lead tenha chegado antes), do mais recente para o mais antigo
+function contratosFechadosPeriodo(){
+  const{ini,fim}=getRelDateRange();
+  return allLeads.filter(l=>{
+    if(l.status!=='CONTRATO FECHADO')return false;
+    const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;
+  }).sort((a,b)=>getDataFechamento(b)-getDataFechamento(a));
+}
+// Lead que passou por Qualificado e depois foi desqualificado
+function desqualificouDepois(l){return l.status==='DESQUALIFICADO'&&!!entrouQualificadoEm(l);}
 
 window.renderRelatorios=function(){
   const leads=getLeadsFiltrados(false);const leadsAll=getLeadsFiltrados(true);
   const{ini:relIni,fim:relFim}=getRelDateRange();
-  const contratosPeriodo=allLeads.filter(l=>{
-    if(l.status!=='CONTRATO FECHADO')return false;
-    const d=getDataFechamento(l);return d&&d>=relIni&&d<=relFim;
-  });
+  const contratosPeriodo=contratosFechadosPeriodo();
+  const qualifPeriodo=qualificadosPeriodo();
   const periodo=document.getElementById('rel-periodo')?.value||'mes-atual';
   document.getElementById('rel-data-range').style.display=periodo==='especifica'?'flex':'none';
-  const taxa=leads.length?Math.round(leads.filter(l=>isQualificadoOuPosterior(l.status)).length/leads.length*100):0;
+  // Taxa de qualificação: qualificados no período ÷ leads recebidos no período (mesma lógica da conversão)
+  const taxa=leadsAll.length?Math.round(qualifPeriodo.length/leadsAll.length*100):0;
   document.getElementById('rel-total').textContent   =leadsAll.length;
-  document.getElementById('rel-qualif').textContent  =leadsAll.filter(l=>isQualificadoOuPosterior(l.status)).length;
-  {const _qa=leadsAll.filter(l=>l.status==='QUALIFICADO').length,_qs=leadsAll.filter(l=>isQualificadoOuPosterior(l.status)).length-_qa;
-   const _kq=document.getElementById('kpi-qualif');if(_kq)_kq.title=`${_qa} em Qualificado · ${_qs} em Ag. Documentos, Ag. Assinatura ou Contrato Fechado`;}
+  document.getElementById('rel-qualif').textContent  =qualifPeriodo.length;
+  {const _qa=qualifPeriodo.filter(l=>l.status==='QUALIFICADO').length,_qd=qualifPeriodo.filter(desqualificouDepois).length,_qs=qualifPeriodo.length-_qa-_qd;
+   const _kq=document.getElementById('kpi-qualif');if(_kq)_kq.title=`${_qa} ainda em Qualificado · ${_qs} avançaram (Ag. Documentos, Ag. Assinatura ou Contrato Fechado)${_qd?` · ${_qd} desqualificado(s) depois`:''}`;
+   const _qdEl=document.getElementById('rel-qualif-desc');if(_qdEl)_qdEl.textContent=_qd?`Inclui ${_qd} desqualificado(s) depois`:'Entraram em Qualificado no período';}
   document.getElementById('rel-contrato').textContent=contratosPeriodo.length;
   document.getElementById('rel-desq').textContent    =leadsAll.filter(l=>l.status==='DESQUALIFICADO').length;
   document.getElementById('rel-taxa').textContent    =taxa+'%';
   const totalRel=leadsAll.length;
   const pctRel=n=>totalRel?Math.round(n/totalRel*100)+'% do total':'';
-  document.getElementById('rel-qualif-pct').textContent  =pctRel(leadsAll.filter(l=>isQualificadoOuPosterior(l.status)).length);
+  document.getElementById('rel-qualif-pct').textContent  =pctRel(qualifPeriodo.length);
   document.getElementById('rel-contrato-pct').textContent=pctRel(contratosPeriodo.length);
   document.getElementById('rel-desq-pct').textContent    =pctRel(leadsAll.filter(l=>l.status==='DESQUALIFICADO').length);
   const fechados=contratosPeriodo;
@@ -4477,10 +4505,17 @@ window.renderRelatorios=function(){
   renderChart('chart-atend','bar',Object.keys(atend),Object.values(atend),['#4F6EF7','#10B981','#F5A623','#8B5CF6']);
   const camp={};leadsAll.forEach(l=>{camp[l.campaign||'Sem campanha']=(camp[l.campaign||'Sem campanha']||0)+1;});
   renderChart('chart-camp','bar',Object.keys(camp),Object.values(camp),['#8B5CF6','#4F6EF7','#10B981','#F5A623']);
+  // Coluna extra com a data do evento quando o filtro é Qualificados ou Contratos
+  const statusTab=relKpiFilter||document.getElementById('rel-status')?.value||'TODOS';
+  const modoTab=statusTab==='QUALIFICADO_OU_POSTERIOR'?'qualif':statusTab==='CONTRATO FECHADO'?'fech':null;
+  const thEv=document.getElementById('rel-th-evento');
+  if(thEv){thEv.style.display=modoTab?'':'none';thEv.textContent=modoTab==='qualif'?'Qualificado em':'Fechado em';}
   document.getElementById('rel-tbody').innerHTML=leads.map(l=>{
     const sm=STATUS_META[l.status]||STATUS_META['EM ANDAMENTO'];
     const d=l.createdAt?.toDate?l.createdAt.toDate():null;
-    return `<tr><td>${d?formatDate(d):'—'}</td><td>${l.name||'Sem Nome'}</td><td>${l.phone||'—'}</td><td>${l.tipo==='SM'?'SM':'Geral'}</td><td>${l.campaign||'—'}</td><td><span class="status-pill" style="color:${sm.color};background:${sm.bg}">${sm.label}</span></td><td>${l.assignee||'—'}</td></tr>`;
+    const dEv=modoTab==='qualif'?entrouQualificadoEm(l):modoTab==='fech'?getDataFechamento(l):null;
+    const tagDesq=modoTab==='qualif'&&desqualificouDepois(l)?' <span class="tag-desq-depois">desqualificado depois</span>':'';
+    return `<tr><td>${d?formatDate(d):'—'}</td>${modoTab?`<td><strong>${dEv?formatDate(dEv):'—'}</strong></td>`:''}<td>${l.name||'Sem Nome'}</td><td>${l.phone||'—'}</td><td>${l.tipo==='SM'?'SM':'Geral'}</td><td>${l.campaign||'—'}</td><td><span class="status-pill" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>${tagDesq}</td><td>${l.assignee||'—'}</td></tr>`;
   }).join('');
   renderFunilDiagnostico();
   renderForaExpRel(relIni,relFim);
@@ -4618,13 +4653,8 @@ function renderFunilDiagnostico(){
 window.renderFunilDiagnostico=renderFunilDiagnostico;
 window.clickKpi=function(s){relKpiFilter=relKpiFilter===s?null:s;renderRelatorios();};
 window.getLeadsFiltrados=getLeadsFiltrados;
-window.getContratosFechadosPeriodo=function(){
-  const{ini,fim}=getRelDateRange();
-  return allLeads.filter(l=>{
-    if(l.status!=='CONTRATO FECHADO')return false;
-    const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;
-  });
-};
+window.getContratosFechadosPeriodo=contratosFechadosPeriodo;
+window.getQualificadosPeriodo=qualificadosPeriodo;
 
 function renderChart(id,type,labels,data,colors){
   const canvas=document.getElementById(id);if(!canvas)return;
@@ -4632,17 +4662,25 @@ function renderChart(id,type,labels,data,colors){
   chartInstances[id]=new Chart(canvas,{type,data:{labels,datasets:[{data,backgroundColor:type==='doughnut'?colors:colors,borderColor:'transparent',borderRadius:type==='bar'?6:0,borderWidth:0}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:type!=='bar',labels:{color:'#9CA3AF',font:{family:'Inter',size:11}}}},scales:type==='bar'?{x:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}},y:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}}}:{}}});
 }
 window.exportarExcel=function(){
-  // Com filtro "Contrato Fechado" (select ou KPI), exporta os contratos FECHADOS no período
-  // (mesma regra do número do KPI), ordenados pela data de fechamento.
+  // Qualificados e Contratos (select ou card) seguem a data do evento, igual aos números dos cards.
+  // Em "Todos", além dos leads que chegaram no período, entram também os que chegaram antes
+  // mas se qualificaram ou fecharam contrato no período (coluna "Entrada no relatório" explica).
   const statusExp=relKpiFilter||document.getElementById('rel-status')?.value||'TODOS';
-  const leads=statusExp==='CONTRATO FECHADO'
-    ?window.getContratosFechadosPeriodo().sort((a,b)=>getDataFechamento(a)-getDataFechamento(b))
-    :getLeadsFiltrados(false);
+  let leads=getLeadsFiltrados(false);
+  const chegaramIds=new Set(getLeadsFiltrados(true).map(l=>l.id));
+  if(statusExp==='TODOS'){
+    const extras=[...qualificadosPeriodo(),...contratosFechadosPeriodo()].filter(l=>!chegaramIds.has(l.id));
+    leads=[...leads,...extras.filter((l,i,a)=>a.findIndex(x=>x.id===l.id)===i)];
+  }
+  const fechIds=new Set(contratosFechadosPeriodo().map(l=>l.id));
   const rows=leads.map(l=>{
     const fechado=l.status==='CONTRATO FECHADO';
     const dFech=fechado?getDataFechamento(l):null;
+    const dQual=entrouQualificadoEm(l);
     const hon=fechado&&l.valorHonorarios?(parseFloat(l.valorHonorarios)||''):'';
-    return{'Data':l.createdAt?.toDate?formatDate(l.createdAt.toDate()):'—','Nome':l.name||'','Telefone':l.phone||'','Tipo':l.tipo==='SM'?'SM':'Geral','Campanha':l.campaign||'','Status':STATUS_META[l.status]?.label||l.status,'Data Fechamento':dFech?formatDate(dFech):'','Honorários (R$)':hon,'Atendente':l.assignee||'',...colunasTempoExport(l),'Nota':l.currentNote||'','Próx.FU':l.nextFollowup?formatDate(l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup)):'—'};
+    const entrada=chegaramIds.has(l.id)?'Chegou no período':fechIds.has(l.id)?'Chegou antes, fechou contrato no período':'Chegou antes, qualificou no período';
+    const statusTxt=(STATUS_META[l.status]?.label||l.status)+(desqualificouDepois(l)?' (após qualificação)':'');
+    return{'Data':l.createdAt?.toDate?formatDate(l.createdAt.toDate()):'—','Nome':l.name||'','Telefone':l.phone||'','Tipo':l.tipo==='SM'?'SM':'Geral','Campanha':l.campaign||'','Status':statusTxt,'Data Qualificação':dQual?formatDate(dQual):'','Data Fechamento':dFech?formatDate(dFech):'','Honorários (R$)':hon,'Entrada no relatório':entrada,'Atendente':l.assignee||'',...colunasTempoExport(l),'Nota':l.currentNote||'','Próx.FU':l.nextFollowup?formatDate(l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup)):'—'};
   });
   const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Leads');
   XLSX.writeFile(wb,`CRM_${new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')}.xlsx`);
@@ -6639,6 +6677,9 @@ thead th{padding:.65rem .9rem;text-align:left;font-size:.65rem;font-weight:700;t
 .llist-meta{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
 .llist-resp{font-size:.68rem;color:#6B7280}
 .llist-cheg{font-size:.68rem;color:#9CA3AF;white-space:nowrap}
+.llist-evento{font-size:.7rem;font-weight:600;color:#10B981;white-space:nowrap}
+body.light-theme .llist-evento{color:#047857}
+.tag-desq-depois{display:inline-block;font-size:.62rem;font-weight:600;color:#EF4444;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);border-radius:4px;padding:1px 6px;margin-left:4px;white-space:nowrap}
 body.light-theme .llist-cheg{color:#4B5563}
 body.light-theme .llist-item{background:#F8F9FC;border-color:#E2E5EE}
 body.light-theme .llist-name{color:#1A1D2E}
@@ -7763,7 +7804,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-27b</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30b</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -7909,8 +7950,8 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       </div>
       <div class="rel-kpis">
         <div class="rel-kpi" id="kpi-total"    onclick="relKpiFilter=null;renderRelatorios()"><div class="rel-kpi-label">Total Leads</div><div class="rel-kpi-val" id="rel-total">—</div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getLeadsFiltrados(true).map(l=>l.id),'Total de Leads')">👁 Ver</button></div>
-        <div class="rel-kpi" id="kpi-qualif"   onclick="clickKpi('QUALIFICADO_OU_POSTERIOR')"><div class="rel-kpi-label">Qualificados no período</div><div class="rel-kpi-val" id="rel-qualif" style="color:#10B981">—</div><div class="rel-kpi-desc">De Qualificado a Contrato Fechado</div><div class="rel-kpi-pct" id="rel-qualif-pct"></div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getLeadsFiltrados(true).filter(l=>isQualificadoOuPosterior(l.status)).map(l=>l.id),'Qualificados no período')">👁 Ver</button></div>
-        <div class="rel-kpi" id="kpi-contrato" onclick="clickKpi('CONTRATO FECHADO')"><div class="rel-kpi-label">Contratos</div><div class="rel-kpi-val" id="rel-contrato" style="color:#8B5CF6">—</div><div class="rel-kpi-pct" id="rel-contrato-pct"></div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getContratosFechadosPeriodo().map(l=>l.id),'Contratos Fechados')">👁 Ver</button></div>
+        <div class="rel-kpi" id="kpi-qualif"   onclick="clickKpi('QUALIFICADO_OU_POSTERIOR')"><div class="rel-kpi-label">Qualificados no período</div><div class="rel-kpi-val" id="rel-qualif" style="color:#10B981">—</div><div class="rel-kpi-desc" id="rel-qualif-desc">Entraram em Qualificado no período</div><div class="rel-kpi-pct" id="rel-qualif-pct"></div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getQualificadosPeriodo().map(l=>l.id),'Qualificados no período','qualif')">👁 Ver</button></div>
+        <div class="rel-kpi" id="kpi-contrato" onclick="clickKpi('CONTRATO FECHADO')"><div class="rel-kpi-label">Contratos</div><div class="rel-kpi-val" id="rel-contrato" style="color:#8B5CF6">—</div><div class="rel-kpi-pct" id="rel-contrato-pct"></div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getContratosFechadosPeriodo().map(l=>l.id),'Contratos Fechados','fech')">👁 Ver</button></div>
         <div class="rel-kpi" id="kpi-desq"     onclick="clickKpi('DESQUALIFICADO')"><div class="rel-kpi-label">Desqualificados</div><div class="rel-kpi-val" id="rel-desq" style="color:#EF4444">—</div><div class="rel-kpi-pct" id="rel-desq-pct"></div><button class="kpi-ver-btn" onclick="event.stopPropagation();abrirListaLeads(getLeadsFiltrados(true).filter(l=>l.status==='DESQUALIFICADO').map(l=>l.id),'Desqualificados')">👁 Ver</button></div>
         <div class="rel-kpi" id="kpi-taxa"><div class="rel-kpi-label">Taxa Qualif.</div><div class="rel-kpi-val" id="rel-taxa" style="color:#4F6EF7">—</div></div>
         <div class="rel-kpi" id="kpi-maturacao" title="Média de dias entre a entrada do lead e o fechamento do contrato"><div class="rel-kpi-label">Tempo Médio até Fechar</div><div class="rel-kpi-val" id="rel-maturacao" style="color:#F5A623">—</div></div>
@@ -7924,7 +7965,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-27b</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30b</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -7943,7 +7984,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <button class="section-collapse-btn" id="btn-collapse-rel-lista" onclick="toggleSection('rel-lista-body','btn-collapse-rel-lista')" title="Minimizar/Maximizar">▾</button>
       </div>
       <div id="rel-lista-body" class="section-collapsible collapsed">
-        <div class="table-wrap"><table><thead><tr><th>Entrada</th><th>Nome</th><th>Telefone</th><th>Tipo</th><th>Campanha</th><th>Status</th><th>Atendente</th></tr></thead><tbody id="rel-tbody"></tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Entrada</th><th id="rel-th-evento" style="display:none">Qualificado em</th><th>Nome</th><th>Telefone</th><th>Tipo</th><th>Campanha</th><th>Status</th><th>Atendente</th></tr></thead><tbody id="rel-tbody"></tbody></table></div>
       </div>
     </div>
     <div id="view-estrategia" class="hidden">
