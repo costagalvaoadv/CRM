@@ -836,7 +836,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-11-30b';
+const APP_VERSAO='2026-11-30c';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -2040,11 +2040,15 @@ window.abrirConfPendentes=function(){
 };
 function chegadaLead(l){return tsToDate(l.dataHoraChegada)||tsToDate(l.createdAt);}
 function entrouQualificadoEm(l){
+  let d=null;
   const e=(l.log||[]).find(x=>STATUS_QUALIFICADO_OU_POSTERIOR.includes(x.statusChange));
-  if(e)return new Date(e.ts);
+  if(e)d=new Date(e.ts);
   // Lead cadastrado já como Qualificado (ou etapa seguinte): conta a data do cadastro
-  if(STATUS_QUALIFICADO_OU_POSTERIOR.includes(l.status))return tsToDate(l.createdAt)||tsToDate(l.lastContact);
-  return null;
+  else if(STATUS_QUALIFICADO_OU_POSTERIOR.includes(l.status))d=tsToDate(l.createdAt)||tsToDate(l.lastContact);
+  // Status lançado com atraso: quem fechou contrato estava qualificado, no máximo, na data real do fechamento
+  const df=tsToDate(l.dataFechamentoContrato);
+  if(d&&df&&df<d)d=df;
+  return d;
 }
 // Desde quando o lead está no status Qualificado (última entrada nesse status)
 function qualificadoDesde(l){
@@ -4456,8 +4460,11 @@ function getLeadsFiltrados(semStatus){
 // Leads que ENTRARAM em Qualificado no período (mesmo que tenham chegado antes), do mais recente para o mais antigo
 function qualificadosPeriodo(){
   const{ini,fim}=getRelDateRange();
-  return allLeads.filter(l=>{const d=entrouQualificadoEm(l);return d&&d>=ini&&d<=fim;})
-    .sort((a,b)=>entrouQualificadoEm(b)-entrouQualificadoEm(a));
+  return allLeads.filter(l=>{
+    // Regrediu (voltou para Em Andamento ou Sem Resposta): não conta, pois não está qualificado nem avançou
+    if(!isQualificadoOuPosterior(l.status)&&l.status!=='DESQUALIFICADO')return false;
+    const d=entrouQualificadoEm(l);return d&&d>=ini&&d<=fim;
+  }).sort((a,b)=>entrouQualificadoEm(b)-entrouQualificadoEm(a));
 }
 // Contratos FECHADOS no período (mesmo que o lead tenha chegado antes), do mais recente para o mais antigo
 function contratosFechadosPeriodo(){
@@ -7804,7 +7811,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30b</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30c</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -7945,7 +7952,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
           <div class="rel-group"><label class="rel-label">De</label><input id="rel-data-ini" class="rel-date" type="date" onchange="renderRelatorios()"/></div>
           <div class="rel-group"><label class="rel-label">Até</label><input id="rel-data-fim" class="rel-date" type="date" onchange="renderRelatorios()"/></div>
         </div>
-        <div class="rel-group"><label class="rel-label">Status</label><select id="rel-status" class="rel-select" onchange="relKpiFilter=null;renderRelatorios()"><option value="TODOS">Todos</option><option value="EM ANDAMENTO">Em Andamento</option><option value="QUALIFICADO">Qualificado</option><option value="AGUARDANDO DOCUMENTOS">Ag. Documentos</option><option value="AGUARDANDO ASSINATURA">Ag. Assinatura</option><option value="CONTRATO FECHADO">Contrato Fechado</option><option value="DESQUALIFICADO">Desqualificado</option><option value="SEM RESPOSTA">Sem Resposta</option></select></div>
+        <div class="rel-group"><label class="rel-label">Status</label><select id="rel-status" class="rel-select" onchange="relKpiFilter=null;renderRelatorios()"><option value="TODOS">Todos</option><option value="EM ANDAMENTO">Em Andamento</option><option value="QUALIFICADO_OU_POSTERIOR">Qualificados no período</option><option value="AGUARDANDO DOCUMENTOS">Ag. Documentos</option><option value="AGUARDANDO ASSINATURA">Ag. Assinatura</option><option value="CONTRATO FECHADO">Contrato Fechado</option><option value="DESQUALIFICADO">Desqualificado</option><option value="SEM RESPOSTA">Sem Resposta</option></select></div>
         <div class="rel-btns"><button class="btn-export" style="background:#4F6EF7" onclick="abrirAuditoria()">📑 Auditoria</button><button class="btn-export" onclick="exportarExcel()">⬇ Excel</button><button class="btn-print" onclick="imprimirRelatorio()">🖨 PDF</button></div>
       </div>
       <div class="rel-kpis">
@@ -7965,7 +7972,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30b</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30c</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
