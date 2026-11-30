@@ -836,7 +836,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-11-27b';
+const APP_VERSAO='2026-11-30a';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -4632,8 +4632,18 @@ function renderChart(id,type,labels,data,colors){
   chartInstances[id]=new Chart(canvas,{type,data:{labels,datasets:[{data,backgroundColor:type==='doughnut'?colors:colors,borderColor:'transparent',borderRadius:type==='bar'?6:0,borderWidth:0}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:type!=='bar',labels:{color:'#9CA3AF',font:{family:'Inter',size:11}}}},scales:type==='bar'?{x:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}},y:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}}}:{}}});
 }
 window.exportarExcel=function(){
-  const leads=getLeadsFiltrados(false);
-  const rows=leads.map(l=>({'Data':l.createdAt?.toDate?formatDate(l.createdAt.toDate()):'—','Nome':l.name||'','Telefone':l.phone||'','Tipo':l.tipo==='SM'?'SM':'Geral','Campanha':l.campaign||'','Status':STATUS_META[l.status]?.label||l.status,'Atendente':l.assignee||'',...colunasTempoExport(l),'Nota':l.currentNote||'','Próx.FU':l.nextFollowup?formatDate(l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup)):'—'}));
+  // Com filtro "Contrato Fechado" (select ou KPI), exporta os contratos FECHADOS no período
+  // (mesma regra do número do KPI), ordenados pela data de fechamento.
+  const statusExp=relKpiFilter||document.getElementById('rel-status')?.value||'TODOS';
+  const leads=statusExp==='CONTRATO FECHADO'
+    ?window.getContratosFechadosPeriodo().sort((a,b)=>getDataFechamento(a)-getDataFechamento(b))
+    :getLeadsFiltrados(false);
+  const rows=leads.map(l=>{
+    const fechado=l.status==='CONTRATO FECHADO';
+    const dFech=fechado?getDataFechamento(l):null;
+    const hon=fechado&&l.valorHonorarios?(parseFloat(l.valorHonorarios)||''):'';
+    return{'Data':l.createdAt?.toDate?formatDate(l.createdAt.toDate()):'—','Nome':l.name||'','Telefone':l.phone||'','Tipo':l.tipo==='SM'?'SM':'Geral','Campanha':l.campaign||'','Status':STATUS_META[l.status]?.label||l.status,'Data Fechamento':dFech?formatDate(dFech):'','Honorários (R$)':hon,'Atendente':l.assignee||'',...colunasTempoExport(l),'Nota':l.currentNote||'','Próx.FU':l.nextFollowup?formatDate(l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup)):'—'};
+  });
   const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Leads');
   XLSX.writeFile(wb,`CRM_${new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')}.xlsx`);
 };
