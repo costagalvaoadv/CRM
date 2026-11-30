@@ -135,7 +135,7 @@ function showApp(){
   if(btnAud)btnAud.style.display=isG?'inline-block':'none';
   // Painel de Follow-up: atendente entra já filtrado nos próprios leads; gestora vê todos
   fuFilter=isG?'TODOS':(currentUser.nome||'TODOS');
-  primeiraCargaFeita=false;
+  primeiraCargaFeita=false;libVistos=null;
   startLeadsListener();startPresence();
   startUsersListener();
   startConfigListener();
@@ -390,6 +390,7 @@ function startLeadsListener(){
   onSnapshot(q,snap=>{allLeads=snap.docs.map(d=>({id:d.id,...d.data()}));leadsCarregados=true;renderAll();agendarSyncTarefas();});
 }
 function renderAll(){
+  atualizarLiberacoes();
   renderAlertaMeta();
   renderAutoauditoriaArea();
   renderFuFilterBtns();
@@ -466,6 +467,10 @@ function getParcelas(l){
   return parcelas;
 }
 
+// Leads que entraram na etapa dentro do período e continuam nela
+function leadsNaEtapaPeriodo(st,ini,fim){return allLeads.filter(l=>{if(l.status!==st)return false;const d=dataEntradaStatus(l);return d>=ini&&d<=fim;});}
+// Leads que estão na etapa desde antes do início do período
+function leadsParadosAntes(st,ini){return allLeads.filter(l=>l.status===st&&dataEntradaStatus(l)<ini);}
 function renderMetrics(){
   const{ini,fim}=getDateRange(dashPeriodo,dashDataIni,dashDataFim);
   const mo=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=ini&&d<=fim;});
@@ -473,20 +478,29 @@ function renderMetrics(){
     if(l.status!=='CONTRATO FECHADO')return false;
     const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;
   });
+  // Cards de etapa: quem ENTROU na etapa no período e continua nela (data do evento, igual ao Relatório)
+  const naEtapa=st=>leadsNaEtapaPeriodo(st,ini,fim);
   document.getElementById('m-total').textContent   =mo.length;
-  document.getElementById('m-andamento').textContent=mo.filter(l=>l.status==='EM ANDAMENTO').length;
-  document.getElementById('m-qualif').textContent  =mo.filter(l=>l.status==='QUALIFICADO').length;
+  document.getElementById('m-andamento').textContent=naEtapa('EM ANDAMENTO').length;
+  document.getElementById('m-qualif').textContent  =naEtapa('QUALIFICADO').length;
   document.getElementById('m-contrato').textContent=contratosPeriodo.length;
-  document.getElementById('m-agdocs').textContent=mo.filter(l=>l.status==='AGUARDANDO DOCUMENTOS').length;
-  document.getElementById('m-agass').textContent=mo.filter(l=>l.status==='AGUARDANDO ASSINATURA').length;
-  document.getElementById('m-semresp').textContent =mo.filter(l=>l.status==='SEM RESPOSTA').length;
-  document.getElementById('m-desq').textContent =mo.filter(l=>l.status==='DESQUALIFICADO').length;
+  document.getElementById('m-agdocs').textContent=naEtapa('AGUARDANDO DOCUMENTOS').length;
+  document.getElementById('m-agass').textContent=naEtapa('AGUARDANDO ASSINATURA').length;
+  document.getElementById('m-semresp').textContent =naEtapa('SEM RESPOSTA').length;
+  document.getElementById('m-desq').textContent =naEtapa('DESQUALIFICADO').length;
   const totalPeriodo=mo.length;
   const pct=n=>totalPeriodo?Math.round(n/totalPeriodo*100)+'% do total':'';
-  document.getElementById('m-qualif-pct').textContent  =pct(mo.filter(l=>l.status==='QUALIFICADO').length);
+  document.getElementById('m-qualif-pct').textContent  =pct(naEtapa('QUALIFICADO').length);
   document.getElementById('m-contrato-pct').textContent=pct(contratosPeriodo.length);
-  document.getElementById('m-semresp-pct').textContent =pct(mo.filter(l=>l.status==='SEM RESPOSTA').length);
-  document.getElementById('m-desq-pct').textContent    =pct(mo.filter(l=>l.status==='DESQUALIFICADO').length);
+  document.getElementById('m-semresp-pct').textContent =pct(naEtapa('SEM RESPOSTA').length);
+  document.getElementById('m-desq-pct').textContent    =pct(naEtapa('DESQUALIFICADO').length);
+  // Linha "+ N parados desde antes" (fila de trabalho que não pode sumir da vista)
+  [['QUALIFICADO','m-qualif-par'],['AGUARDANDO DOCUMENTOS','m-agdocs-par'],['AGUARDANDO ASSINATURA','m-agass-par']].forEach(([st,id])=>{
+    const el=document.getElementById(id);if(!el)return;
+    const n=leadsParadosAntes(st,ini).length;
+    el.textContent=n?`+ ${n} parado${n>1?'s':''} desde antes`:'';
+    el.style.display=n?'inline-block':'none';
+  });
 }
 
 // ─── FOLLOW-UP em colunas por estágio ───
@@ -836,7 +850,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-11-30c';
+const APP_VERSAO='2026-11-30d';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -1637,6 +1651,176 @@ function dataEntradaStatus(l){
   const lg=(l.log||[]).filter(e=>e.statusChange===l.status);
   if(lg.length){const d=new Date(lg[lg.length-1].ts);if(!isNaN(d))return d;}
   return tsToDate(l.createdAt)||new Date(0);
+}
+
+// ═══ LIBERAÇÕES DA GESTORA ═══
+// Atendente não volta status (regressão) nem lança data de fechamento de mês anterior sem liberação.
+// O pedido fica no próprio lead (campo liberacaoPendente); o lead continua no status anterior até a decisão.
+function ehGestora(){return currentUser?.role==='gestora';}
+function inicioMesAtual(){const h=new Date();return new Date(h.getFullYear(),h.getMonth(),1);}
+function dataMesAnterior(d){return !!d&&!isNaN(d)&&d<inicioMesAtual();}
+function dataFutura(d){if(!d||isNaN(d))return false;const h=new Date();h.setHours(23,59,59,999);return d>h;}
+function ehRegressao(de,para){
+  if(!de||!para||de===para)return false;
+  if(de==='CONTRATO FECHADO')return true;
+  return isQualificadoOuPosterior(de)&&['EM ANDAMENTO','SEM RESPOSTA'].includes(para);
+}
+function stLabel(s){return STATUS_META[s]?.label||s||'—';}
+function descreverPedido(p){
+  const partes=[];
+  if(p.statusPara&&p.statusPara!==p.statusDe)partes.push(`Status: ${stLabel(p.statusDe)} → ${stLabel(p.statusPara)}`);
+  if(p.dataFechamento)partes.push(`Data de fechamento: ${p.dataFechamentoAntes?formatDate(p.dataFechamentoAntes+'T12:00:00')+' → ':''}${formatDate(p.dataFechamento+'T12:00:00')}`);
+  return partes.join(' · ');
+}
+// Janela com campo de texto (justificativa / motivo). Resolve com o texto ou null se cancelar.
+function pedirTexto({titulo,html,placeholder='',obrigatorio=true,botao='Enviar',perigo=false}){
+  return new Promise(res=>{
+    const ov=document.createElement('div');
+    ov.className='modal-overlay lib-pedir';ov.style.display='flex';ov.style.zIndex='10060';
+    ov.innerHTML=`<div class="modal-box" style="max-width:480px"><div class="modal-head"><span class="modal-title">${titulo}</span><button class="modal-close" data-x>✕</button></div>
+      <div class="modal-body"><div class="lib-pedir-txt">${html}</div>
+      <textarea class="f-input lib-pedir-area" rows="3" placeholder="${escHtml(placeholder)}"></textarea>
+      <div class="lib-pedir-btns"><button type="button" class="lib-btn lib-btn-sec" data-x>Cancelar</button><button type="button" class="lib-btn ${perigo?'lib-btn-nao':'lib-btn-sim'}" data-ok>${botao}</button></div></div></div>`;
+    document.body.appendChild(ov);
+    const ta=ov.querySelector('textarea');setTimeout(()=>ta.focus(),50);
+    const fim=v=>{ov.remove();res(v);};
+    ov.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>fim(null));
+    ov.querySelector('[data-ok]').onclick=()=>{
+      const v=ta.value.trim();
+      if(obrigatorio&&v.length<5){ta.classList.add('campo-erro');ta.focus();showToast('Escreva a justificativa para enviar o pedido','error');return;}
+      fim(v);
+    };
+  });
+}
+function pedirJustificativa(l,p){
+  const motivo=p.tipo==='regressao'?'voltar o status deste lead':'lançar uma data de fechamento de mês anterior';
+  return pedirTexto({
+    titulo:'🔐 Precisa de liberação da gestora',
+    html:`Para ${motivo}, é preciso a liberação da gestora.<div class="lib-pedir-desc"><b>${escHtml(l?.name||'Sem Nome')}</b><br>${escHtml(descreverPedido(p))}</div>Explique o que aconteceu. O lead continua como está até a gestora decidir.${l?.liberacaoPendente?'<div class="lib-pedir-aviso">⚠️ Este lead já tem um pedido aguardando. O novo pedido substitui o anterior.</div>':''}`,
+    placeholder:'Ex.: a cliente assinou dia 28/11 e só consegui lançar hoje',
+    botao:'Enviar pedido'
+  });
+}
+function montarPedido(p,just){return{...p,justificativa:just,solicitante:currentUser?.nome||'—',solicitadoEm:new Date().toISOString()};}
+function logPedido(pedido){return{user:currentUser?.nome||'—',note:`🔐 Pedido de liberação enviado à gestora. ${descreverPedido(pedido)}. Justificativa: ${pedido.justificativa}`,ts:new Date(Date.now()+1).toISOString(),statusChange:null};}
+// Pede justificativa e grava o pedido direto no lead (Kanban, autoauditoria). Retorna true se enviou.
+async function enviarPedidoDireto(l,p,extraUpd={}){
+  const just=await pedirJustificativa(l,p);
+  if(just===null)return false;
+  const pedido=montarPedido(p,just);
+  try{
+    await updateDoc(doc(db,'leads',l.id),{...extraUpd,liberacaoPendente:pedido,log:arrayUnion(logPedido(pedido))});
+    showToast('🔐 Pedido de liberação enviado à gestora','warn',4500);
+    return true;
+  }catch(e){showToast('Erro: '+e.message,'error');return false;}
+}
+window.aprovarLiberacao=async function(id){
+  if(!ehGestora())return;
+  const l=allLeads.find(x=>x.id===id);const p=l?.liberacaoPendente;if(!p)return;
+  if(p.statusDe&&l.status!==p.statusDe&&!confirm(`O status deste lead mudou depois do pedido (agora está em "${stLabel(l.status)}").\n\nAprovar mesmo assim e mudar para "${stLabel(p.statusPara)}"?`))return;
+  const agora=new Date().toISOString(),quem=currentUser?.nome||'Gestora';
+  const mudaStatus=!!p.statusPara&&p.statusPara!==l.status;
+  const upd={liberacaoPendente:null,ultimaLiberacao:{...p,decisao:'aprovada',decididoPor:quem,decididoEm:agora}};
+  if(mudaStatus)upd.status=p.statusPara;
+  if(p.dataFechamento)upd.dataFechamentoContrato=Timestamp.fromDate(new Date(p.dataFechamento+'T12:00:00'));
+  upd.log=arrayUnion({user:quem,note:`✅ Liberação aprovada (pedido de ${p.solicitante} em ${formatDatetime(new Date(p.solicitadoEm))}). ${descreverPedido(p)}`,ts:agora,statusChange:mudaStatus?p.statusPara:null});
+  try{
+    await updateDoc(doc(db,'leads',id),upd);
+    showToast('✅ Liberação aprovada e aplicada ao lead');
+    if(editingLeadId===id){const st=document.getElementById('f-status');if(st&&mudaStatus){st.value=p.statusPara;toggleHonorariosField();}if(p.dataFechamento){const df=document.getElementById('f-data-fechamento');if(df)df.value=p.dataFechamento;}}
+  }catch(e){showToast('Erro: '+e.message,'error');}
+};
+window.recusarLiberacao=async function(id){
+  if(!ehGestora())return;
+  const l=allLeads.find(x=>x.id===id);const p=l?.liberacaoPendente;if(!p)return;
+  const motivo=await pedirTexto({titulo:'Recusar liberação',html:`<div class="lib-pedir-desc"><b>${escHtml(l.name||'Sem Nome')}</b><br>${escHtml(descreverPedido(p))}</div>Se quiser, escreva o motivo. A atendente verá a resposta no card do lead.`,placeholder:'Motivo (opcional)',obrigatorio:false,botao:'Recusar pedido',perigo:true});
+  if(motivo===null)return;
+  const agora=new Date().toISOString(),quem=currentUser?.nome||'Gestora';
+  try{
+    await updateDoc(doc(db,'leads',id),{
+      liberacaoPendente:null,
+      ultimaLiberacao:{...p,decisao:'recusada',motivoRecusa:motivo||'',decididoPor:quem,decididoEm:agora},
+      log:arrayUnion({user:quem,note:`❌ Liberação recusada (pedido de ${p.solicitante}). ${descreverPedido(p)}${motivo?`. Motivo: ${motivo}`:''}`,ts:agora,statusChange:null})
+    });
+    showToast('Pedido recusado. Nada foi alterado no lead.','warn');
+  }catch(e){showToast('Erro: '+e.message,'error');}
+};
+// Faixa no topo do card do lead
+function renderLiberacaoBanner(l){
+  const el=document.getElementById('lib-banner');if(!el)return;
+  const p=l?.liberacaoPendente;
+  if(p){
+    const quando=formatDatetime(new Date(p.solicitadoEm));
+    el.innerHTML=ehGestora()
+      ?`<div class="lib-banner lib-pend"><div class="lib-b-tit">🔐 Pedido de liberação de ${escHtml(p.solicitante)} · ${quando}</div>
+         <div class="lib-b-desc">${escHtml(descreverPedido(p))}</div>
+         <div class="lib-b-just"><b>Justificativa:</b> ${escHtml(p.justificativa||'')}</div>
+         <div class="lib-b-dica">Confira os dados e o histórico do lead abaixo antes de decidir.</div>
+         <div class="lib-b-btns"><button type="button" class="lib-btn lib-btn-nao" onclick="recusarLiberacao('${l.id}')">Recusar</button><button type="button" class="lib-btn lib-btn-sim" onclick="aprovarLiberacao('${l.id}')">Aprovar</button></div></div>`
+      :`<div class="lib-banner lib-pend"><div class="lib-b-tit">⏳ Aguardando liberação da gestora</div>
+         <div class="lib-b-desc">${escHtml(descreverPedido(p))}</div>
+         <div class="lib-b-just"><b>Sua justificativa:</b> ${escHtml(p.justificativa||'')} <span class="lib-b-quando">(${quando})</span></div></div>`;
+    el.style.display='block';return;
+  }
+  const u=l?.ultimaLiberacao;
+  if(u&&u.decididoEm&&(Date.now()-new Date(u.decididoEm).getTime())<7*86400000){
+    const ok=u.decisao==='aprovada';
+    el.innerHTML=`<div class="lib-banner ${ok?'lib-ok':'lib-nao'}"><div class="lib-b-tit">${ok?'✅ Liberação aprovada':'❌ Liberação recusada'} por ${escHtml(u.decididoPor||'—')} · ${formatDatetime(new Date(u.decididoEm))}</div>
+      <div class="lib-b-desc">${escHtml(descreverPedido(u))}</div>${!ok&&u.motivoRecusa?`<div class="lib-b-just"><b>Motivo:</b> ${escHtml(u.motivoRecusa)}</div>`:''}</div>`;
+    el.style.display='block';return;
+  }
+  el.innerHTML='';el.style.display='none';
+}
+// Contador no topo + aviso na tela da gestora quando chega pedido novo
+let libVistos=null;
+function atualizarLiberacoes(){
+  const pend=allLeads.filter(l=>l.liberacaoPendente);
+  const btn=document.getElementById('btn-hdr-liberacoes');
+  if(btn){
+    btn.style.display=ehGestora()&&pend.length?'inline-block':'none';
+    btn.textContent=`🔐 ${pend.length} ${pend.length===1?'liberação':'liberações'}`;
+  }
+  if(editingLeadId)renderLiberacaoBanner(allLeads.find(x=>x.id===editingLeadId));
+  if(!ehGestora())return;
+  const chave=l=>l.id+'|'+l.liberacaoPendente.solicitadoEm;
+  if(libVistos===null){
+    libVistos=new Set(pend.map(chave));
+    if(pend.length)mostrarAvisoLib(pend.length===1?pend[0]:null,pend.length);
+  }else{
+    pend.filter(l=>!libVistos.has(chave(l))).forEach(l=>mostrarAvisoLib(l));
+    libVistos=new Set(pend.map(chave));
+  }
+  if(document.getElementById('modal-liberacoes')?.style.display==='flex')renderPainelLiberacoes();
+}
+function mostrarAvisoLib(l,n){
+  let box=document.getElementById('lib-avisos');
+  if(!box){box=document.createElement('div');box.id='lib-avisos';document.body.appendChild(box);}
+  const a=document.createElement('div');a.className='lib-aviso';
+  const p=l?.liberacaoPendente;
+  a.innerHTML=l
+    ?`<div class="lib-av-tit">🔐 ${escHtml(p.solicitante)} pediu liberação</div><div class="lib-av-txt"><b>${escHtml(l.name||'Sem Nome')}</b>: ${escHtml(descreverPedido(p))}</div><div class="lib-av-link">Clique para abrir o card e decidir</div>`
+    :`<div class="lib-av-tit">🔐 Você tem ${n} liberações pendentes</div><div class="lib-av-link">Clique para ver os pedidos</div>`;
+  const x=document.createElement('button');x.className='lib-av-x';x.textContent='✕';
+  x.onclick=e=>{e.stopPropagation();a.remove();};
+  a.appendChild(x);
+  a.onclick=()=>{a.remove();if(l)openLead(l.id);else abrirPainelLiberacoes();};
+  box.appendChild(a);
+  setTimeout(()=>a.remove(),30000);
+}
+window.abrirPainelLiberacoes=function(){renderPainelLiberacoes();document.getElementById('modal-liberacoes').style.display='flex';};
+window.fecharPainelLiberacoes=()=>document.getElementById('modal-liberacoes').style.display='none';
+function renderPainelLiberacoes(){
+  const el=document.getElementById('liberacoes-content');if(!el)return;
+  const pend=allLeads.filter(l=>l.liberacaoPendente).sort((a,b)=>new Date(a.liberacaoPendente.solicitadoEm)-new Date(b.liberacaoPendente.solicitadoEm));
+  el.innerHTML=pend.length?pend.map(l=>{const p=l.liberacaoPendente;return `
+    <div class="llist-item" onclick="fecharPainelLiberacoes();openLead('${l.id}')">
+      <div class="llist-info">
+        <div class="llist-name">${escHtml(l.name||'Sem Nome')} <span class="lib-p-quem">· pedido de ${escHtml(p.solicitante)} em ${formatDatetime(new Date(p.solicitadoEm))}</span></div>
+        <div class="lib-p-desc">${escHtml(descreverPedido(p))}</div>
+        <div class="lib-p-just">“${escHtml(p.justificativa||'')}”</div>
+      </div>
+      <span class="lib-p-abrir">Abrir card ›</span>
+    </div>`;}).join(''):'<div style="text-align:center;color:#6B7280;padding:1.5rem;font-size:.85rem">Nenhuma liberação pendente. 🎉</div>';
 }
 
 // ── Sincronização: garante 1 tarefa aberta por lead parado em Ag. Assinatura / Ag. Documentos ──
@@ -2659,7 +2843,15 @@ window.aaCorrigirFechamento=async function(i,leadId){
   const l=allLeads.find(x=>x.id===leadId);if(!l)return;
   const dv=document.getElementById('aa-df-'+i)?.value,hv=parseFloat(document.getElementById('aa-hon-'+i)?.value);
   if(!dv||!(hv>0))return showToast('Preencha a data de fechamento e o valor dos honorários','error');
+  if(dataFutura(new Date(dv+'T12:00:00')))return showToast('A data de fechamento não pode ser uma data futura','error');
   const antesD=l.dataFechamentoContrato?formatDate(tsToDate(l.dataFechamentoContrato)):'—',antesH=l.valorHonorarios||'—';
+  const dfAntigo=tsToDate(l.dataFechamentoContrato);
+  if(!ehGestora()&&(dataMesAnterior(new Date(dv+'T12:00:00'))||dataMesAnterior(dfAntigo))){
+    // Honorários entram na hora; a data de mês anterior vai para liberação da gestora
+    const ok=await enviarPedidoDireto(l,{tipo:'data',statusDe:l.status,statusPara:l.status,dataFechamento:dv,dataFechamentoAntes:dfAntigo?toDateInput(l.dataFechamentoContrato):null},{valorHonorarios:hv});
+    if(ok){aaRegistrarCorrecao(l,'Honorários (R$)',antesH,hv);renderAAStep();}
+    return;
+  }
   try{
     await updateDoc(doc(db,'leads',leadId),{
       dataFechamentoContrato:Timestamp.fromDate(new Date(dv+'T12:00:00')),valorHonorarios:hv,
@@ -3821,9 +4013,11 @@ window.avancarEtapaFollowup=avancarEtapa;
 // ─── MODAL LISTA DE LEADS CLICÁVEL ───
 // modo opcional: 'qualif' (mostra e ordena pela data em que se qualificou) ou 'fech' (pela data de fechamento do contrato)
 window.abrirListaLeads = function(leadIds, titulo, modo) {
-  const dataModo = l => modo==='qualif' ? entrouQualificadoEm(l) : modo==='fech' ? getDataFechamento(l) : chegadaLead(l);
+  const dataModo = l => modo==='qualif' ? entrouQualificadoEm(l) : modo==='fech' ? getDataFechamento(l) : (modo==='etapa'||modo==='parado') ? dataEntradaStatus(l) : chegadaLead(l);
   const leads = leadIds.map(id => allLeads.find(l => l.id === id)).filter(Boolean)
-    .sort((a,b) => (dataModo(b)?.getTime()||0) - (dataModo(a)?.getTime()||0));
+    .sort((a,b) => modo==='parado'
+      ? (dataModo(a)?.getTime()||0) - (dataModo(b)?.getTime()||0)
+      : (dataModo(b)?.getTime()||0) - (dataModo(a)?.getTime()||0));
   document.getElementById('lead-list-title').textContent = titulo + ` (${leads.length})`;
   const el = document.getElementById('lead-list-content');
   if (!leads.length) {
@@ -3863,6 +4057,12 @@ function chegadaListaHTML(l){
 }
 // Data do evento na lista: "✅ Qualificado em 25/11/26" ou "🤝 Contrato fechado em 25/11/26"
 function eventoListaHTML(l, modo){
+  if (modo==='etapa' || modo==='parado') {
+    const de = dataEntradaStatus(l);
+    if (!de || isNaN(de) || de.getTime()===0) return `<span class="llist-evento">📌 Na etapa (data não registrada)</span>`;
+    const dias = Math.max(0, Math.floor((Date.now()-de.getTime())/86400000));
+    return `<span class="llist-evento"${modo==='parado'?' style="color:#F5A623"':''}>${modo==='parado'?'⏳ Parado':'📌 Na etapa'} desde ${formatDate(de)} (${dias===0?'hoje':dias===1?'há 1 dia':`há ${dias} dias`})</span>`;
+  }
   const d = modo==='qualif' ? entrouQualificadoEm(l) : getDataFechamento(l);
   const txt = modo==='qualif' ? '✅ Qualificado em' : '🤝 Contrato fechado em';
   const desq = modo==='qualif' && desqualificouDepois(l) ? ' <span class="tag-desq-depois">desqualificado depois</span>' : '';
@@ -3886,16 +4086,23 @@ window.abrirMetricaLeads = function(status) {
     abrirListaLeads(leads.map(l => l.id), `Contrato Fechado — ${periodoLabel}`, 'fech');
     return;
   }
-  let leads = allLeads.filter(l => {
+  if (status !== 'TODOS') {
+    // Cards de etapa: quem entrou na etapa no período e continua nela
+    const leadsEt = leadsNaEtapaPeriodo(status, ini, fim);
+    abrirListaLeads(leadsEt.map(l => l.id), `${status==='QUALIFICADO'?'Qualificados em aberto':(STATUS_META[status]?.label || status)} — ${periodoLabel}`, 'etapa');
+    return;
+  }
+  const leads = allLeads.filter(l => {
     const d = l.createdAt?.toDate?.();
     return d && d >= ini && d <= fim;
   });
-  let titulo = `Todos os Leads — ${periodoLabel}`;
-  if (status !== 'TODOS') {
-    leads = leads.filter(l => l.status === status);
-    titulo = `${status==='QUALIFICADO'?'Qualificados em aberto':(STATUS_META[status]?.label || status)} — ${periodoLabel}`;
-  }
-  abrirListaLeads(leads.map(l => l.id), titulo);
+  abrirListaLeads(leads.map(l => l.id), `Todos os Leads — ${periodoLabel}`);
+};
+// "+ N parados desde antes": leads na etapa desde antes do início do período (mais antigos primeiro)
+window.abrirParadosEtapa = function(status) {
+  const {ini} = getDateRange(dashPeriodo, dashDataIni, dashDataFim);
+  const leads = leadsParadosAntes(status, ini);
+  abrirListaLeads(leads.map(l => l.id), `${status==='QUALIFICADO'?'Qualificados':(STATUS_META[status]?.label || status)} parados desde antes do período`, 'parado');
 };
 
 
@@ -3924,6 +4131,10 @@ window.confirmarDecisao=async function(decisao){
   else if(decisao==='ag-ass'){novoStatus='AGUARDANDO ASSINATURA';nota=`${labelFeita} realizado: aguardando assinatura`+(motivo?`. ${motivo}`:'');}
   else if(decisao==='desqualificar'){novoStatus='DESQUALIFICADO';nota=`${labelFeita} realizado — Lead desqualificado`+(motivo?`: ${motivo}`:'');}
   else{nota=`${labelFeita} realizado — Continua em acompanhamento`+(motivo?`: ${motivo}`:'');}
+  if(!ehGestora()&&ehRegressao(l.status,novoStatus)){
+    showToast('Este lead está como Contrato Fechado. Para mudar o status, abra o card: a mudança precisa de liberação da gestora.','error',6000);
+    return;
+  }
 
   await updateDoc(doc(db,'leads',id),{
     status:novoStatus,
@@ -3970,6 +4181,10 @@ function renderKanban(){
       const lid=e.dataTransfer.getData('leadId');if(!lid)return;
       const l=allLeads.find(x=>x.id===lid);
       if(!l||l.status===status)return;
+      if(!ehGestora()&&ehRegressao(l.status,status)){
+        await enviarPedidoDireto(l,{tipo:'regressao',statusDe:l.status,statusPara:status,dataFechamento:null,dataFechamentoAntes:null});
+        return;
+      }
       if(status==='CONTRATO FECHADO'){
         const ok=confirm(`Confirmar fechamento de contrato para "${l.name||'Sem Nome'}"?\n\nDepois de mover, abra o card e preencha honorários e data de fechamento.`);
         if(!ok)return;
@@ -4020,7 +4235,7 @@ function kanbanCard(l){
     <div class="k-top"><span class="k-name">${l.name||'Sem Nome'}</span>${l.tipo?`<span class="tipo-tag tipo-${l.tipo==='SM'?'sm':'geral'} k-tipo">${l.tipo==='SM'?'SM':'Geral'}</span>`:''}</div>
     <div class="k-trilha">${miniTrilhaK}</div>
     ${l.campaign?`<span class="campaign-tag">${l.campaign}</span>`:''}
-    <div class="k-meta">${l.phone?`<span class="k-phone">${l.phone}</span>`:''}<span class="k-resp">${l.assignee||'—'}</span>${daysLateHtml}${seloTempoHTML(l,true)}${seloLigacaoHTML(l,true)}${seloConferenciaHTML(l)}</div>
+    <div class="k-meta">${l.phone?`<span class="k-phone">${l.phone}</span>`:''}<span class="k-resp">${l.assignee||'—'}</span>${daysLateHtml}${seloTempoHTML(l,true)}${seloLigacaoHTML(l,true)}${seloConferenciaHTML(l)}${l.liberacaoPendente?'<span class="k-lib" title="Aguardando liberação da gestora">🔐 liberação</span>':''}</div>
     ${l.currentNote?`<div class="k-note">${l.currentNote}</div>`:''}
     <div class="k-footer" onclick="event.stopPropagation()">
       ${wa?`<a href="https://wa.me/${wa}" target="_blank" class="btn-wa-xs">WhatsApp</a>`:'<span></span>'}
@@ -4094,6 +4309,8 @@ window.openLead=function(id){
   atualizarPreviewTempo();
   renderLigacaoBoxLead(l||null);
   document.getElementById('f-data-fechamento').value=l?.dataFechamentoContrato?toDateInput(l.dataFechamentoContrato):'';
+  document.getElementById('f-data-fechamento').max=localDateStr(new Date());
+  renderLiberacaoBanner(l);
   document.getElementById('f-honorarios').value=l?.valorHonorarios||'';
   document.getElementById('f-beneficio').value=l?.beneficioConcedido||'';
   togglePartoField();
@@ -4231,6 +4448,13 @@ window.saveLead=async function(){
     return falhaSalvar('Falta escolher o status do lead. Selecione o status para poder salvar.');
   }
   if(tempos.erro)return falhaSalvar(tempos.erro);
+  if(status==='CONTRATO FECHADO'&&dataFechamentoVal&&dataFutura(new Date(dataFechamentoVal+'T12:00:00')))
+    return falhaSalvar('A data de fechamento do contrato não pode ser uma data futura.');
+  // Cancelamento sem erro (ex.: fechou a janela de justificativa)
+  const cancelarSalvar=()=>{
+    clearTimeout(safetyTimer);clearTimeout(window._saveTimer);window._saveTimer=null;
+    if(btn){btn.disabled=false;btn.textContent='Salvar';btn.style.background='';btn.style.borderColor='';}
+  };
   if(!editingLeadId&&(!tempos.dataVal||!tempos.horaVal||!tempos.inicioVal))
     return falhaSalvar('Lead novo: preencha a data do primeiro contato, a hora da chegada e o início do atendimento.');
   const camposTempo={
@@ -4254,18 +4478,30 @@ window.saveLead=async function(){
     if(!editingLeadId){
       const trilhaDias=getTrilhaDias(tipo);
       const d=new Date();d.setDate(d.getDate()+trilhaDias[0]);
+      // Atendente cadastrando contrato fechado com data de mês anterior: entra Em Andamento e vai para liberação
+      let statusNovo=status,dfNovo=dataFechamentoContrato,pedidoNovo=null;
+      if(!ehGestora()&&status==='CONTRATO FECHADO'&&dataFechamentoVal&&dataMesAnterior(new Date(dataFechamentoVal+'T12:00:00'))){
+        clearTimeout(safetyTimer);
+        const p={tipo:'data',statusDe:'EM ANDAMENTO',statusPara:'CONTRATO FECHADO',dataFechamento:dataFechamentoVal,dataFechamentoAntes:null};
+        const just=await pedirJustificativa({name},p);
+        if(just===null)return cancelarSalvar();
+        pedidoNovo=montarPedido(p,just);statusNovo='EM ANDAMENTO';dfNovo=null;
+      }
+      const logNovo=STATUS_QUALIFICADO_OU_POSTERIOR.includes(statusNovo)
+          ?[{user:currentUser?.nome||assignee,note:note||`Lead cadastrado já como ${statusNovo}`,ts:new Date().toISOString(),statusChange:statusNovo}]
+          :(note?[{user:currentUser?.nome||assignee,note,ts:new Date().toISOString(),statusChange:null}]:[]);
+      if(pedidoNovo)logNovo.push(logPedido(pedidoNovo));
       await addDoc(collection(db,'leads'),{
-        name,phone,campaign,status,tipo,servico,assignee,currentNote:note,
+        name,phone,campaign,status:statusNovo,tipo,servico,assignee,currentNote:note,
         nextFollowup:Timestamp.fromDate(d),dataParto,dataPrimeiroContato,etapaFollowup:0,valorHonorarios,
         ...camposTempo,
-        dataFechamentoContrato,
+        dataFechamentoContrato:dfNovo,
+        ...(pedidoNovo?{liberacaoPendente:pedidoNovo}:{}),
         followupHistory:[],createdAt:dataPrimeiroContato||serverTimestamp(),lastContact:serverTimestamp(),
-        log:STATUS_QUALIFICADO_OU_POSTERIOR.includes(status)
-          ?[{user:currentUser?.nome||assignee,note:note||`Lead cadastrado já como ${status}`,ts:new Date().toISOString(),statusChange:status}]
-          :(note?[{user:currentUser?.nome||assignee,note,ts:new Date().toISOString(),statusChange:null}]:[])
+        log:logNovo
       });
       clearTimeout(safetyTimer);clearTimeout(window._saveTimer);window._saveTimer=null;
-      showToast('Lead criado! FUP 24h agendado.');
+      showToast(pedidoNovo?'🔐 Lead criado. O contrato fechado aguarda liberação da gestora.':'Lead criado! FUP 24h agendado.',pedidoNovo?'warn':'success',pedidoNovo?5000:3500);
       closeLead();
     }else{
       const existing=allLeads.find(l=>l.id===editingLeadId);
@@ -4286,6 +4522,21 @@ window.saveLead=async function(){
       if(dataFechamentoContrato&&status==='CONTRATO FECHADO'&&(statusChanged||fechamentoEditadoManualmente)){
         upd.dataFechamentoContrato=dataFechamentoContrato;
       }
+      // ── Liberação da gestora: regressão de status ou data de fechamento que mexe em mês anterior ──
+      let pedidoLib=null;
+      const regride=statusChanged&&ehRegressao(existing.status,status);
+      const dataMexida=status==='CONTRATO FECHADO'&&(statusChanged||fechamentoEditadoManualmente)&&!!dataFechamentoVal;
+      const dataAnterior=dataMexida&&(dataMesAnterior(new Date(dataFechamentoVal+'T12:00:00'))||(fechamentoEditadoManualmente&&dataMesAnterior(tsToDate(existing?.dataFechamentoContrato))));
+      if(!ehGestora()&&(regride||dataAnterior)){
+        clearTimeout(safetyTimer);
+        const p={tipo:regride?'regressao':'data',statusDe:existing?.status,statusPara:status,dataFechamento:dataAnterior?dataFechamentoVal:null,dataFechamentoAntes:dataAnterior&&existingFechamentoVal?existingFechamentoVal:null};
+        const just=await pedirJustificativa(existing,p);
+        if(just===null)return cancelarSalvar();
+        pedidoLib=montarPedido(p,just);
+        upd.status=existing?.status||status;
+        delete upd.dataFechamentoContrato;
+        upd.liberacaoPendente=pedidoLib;
+      }
       // SM na etapa Mensal: reagenda se a data do parto mudou ou se a gestante estava sem próximo contato
       // (resgata quem sumiu do painel por não ter data do parto cadastrada)
       if(tipo==='SM'){
@@ -4297,12 +4548,20 @@ window.saveLead=async function(){
         }
       }
       const quemSalvou=currentUser?.nome||assignee;
-      const semNada=!note&&!statusChanged;
+      const stMudou=statusChanged&&!pedidoLib;
+      const semNada=!note&&!stMudou;
       const registroRecente=semNada&&(existing?.log||[]).some(x=>x.user===quemSalvou&&(Date.now()-new Date(x.ts).getTime())<30*60000);
-      if(!registroRecente)upd.log=arrayUnion({user:quemSalvou,note:note||(statusChanged?`Status → ${status}`:'Atualizado'),ts:new Date().toISOString(),statusChange:statusChanged?status:null});
+      const entradasLog=[];
+      if(!registroRecente&&!(pedidoLib&&semNada))entradasLog.push({user:quemSalvou,note:note||(stMudou?`Status → ${status}`:'Atualizado'),ts:new Date().toISOString(),statusChange:stMudou?status:null});
+      if(pedidoLib)entradasLog.push(logPedido(pedidoLib));
+      if(entradasLog.length)upd.log=arrayUnion(...entradasLog);
       await updateDoc(doc(db,'leads',editingLeadId),upd);
       clearTimeout(safetyTimer);clearTimeout(window._saveTimer);window._saveTimer=null;
-      showToast('✅ Salvo!');
+      if(pedidoLib){
+        showToast('🔐 Salvo. A mudança foi enviada para liberação da gestora.','warn',5000);
+        const stEl=document.getElementById('f-status');if(stEl){stEl.value=existing.status;toggleHonorariosField();}
+        const dfEl=document.getElementById('f-data-fechamento');if(dfEl)dfEl.value=existingFechamentoVal;
+      }else showToast('✅ Salvo!');
       if(btn){btn.textContent='✅ Salvo!';btn.style.background='#10B981';btn.style.borderColor='#10B981';}
       document.getElementById('f-note').value='';
       if(currentTab==='indicacao') setTimeout(renderIndicacao, 300);
@@ -7649,6 +7908,45 @@ body.light-theme .ma-verde .ma-titulo{color:#059669}
 
 /* Botão fixo da auditoria + faixa oculta */
 .btn-hdr-aud{border-color:rgba(79,110,247,.45);color:#8FA3FF}
+/* ── Liberações da gestora ── */
+.btn-hdr-lib{border-color:rgba(245,166,35,.6)!important;color:#F5A623!important;background:rgba(245,166,35,.1)!important;font-weight:700;animation:libPulse 2s ease-in-out infinite}
+@keyframes libPulse{0%,100%{box-shadow:0 0 0 0 rgba(245,166,35,.35)}50%{box-shadow:0 0 0 5px rgba(245,166,35,0)}}
+.lib-banner{border-radius:10px;padding:.8rem 1rem;margin-bottom:1rem;font-size:.8rem;line-height:1.45;border:1px solid}
+.lib-pend{background:rgba(245,166,35,.09);border-color:rgba(245,166,35,.45)}
+.lib-ok{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.4)}
+.lib-nao{background:rgba(239,68,68,.08);border-color:rgba(239,68,68,.4)}
+.lib-b-tit{font-weight:700;font-size:.85rem;margin-bottom:.25rem}
+.lib-b-desc{font-weight:600}
+.lib-b-just{margin-top:.3rem}
+.lib-b-quando{color:#9CA3AF;font-size:.72rem}
+.lib-b-dica{margin-top:.4rem;font-size:.72rem;color:#9CA3AF}
+.lib-b-btns,.lib-pedir-btns{display:flex;gap:.5rem;justify-content:flex-end;margin-top:.7rem}
+.lib-btn{border:none;border-radius:8px;padding:.5rem 1.1rem;font-size:.8rem;font-weight:700;cursor:pointer;font-family:inherit;transition:filter .15s}
+.lib-btn:hover{filter:brightness(1.1)}
+.lib-btn-sim{background:#10B981;color:#fff}
+.lib-btn-nao{background:#EF4444;color:#fff}
+.lib-btn-sec{background:transparent;color:#9CA3AF;border:1px solid #2A2F45}
+.lib-pedir-txt{font-size:.82rem;line-height:1.5;margin-bottom:.7rem}
+.lib-pedir-desc{margin:.6rem 0;padding:.55rem .75rem;border-radius:8px;background:rgba(79,110,247,.08);border:1px solid rgba(79,110,247,.3)}
+.lib-pedir-aviso{margin-top:.5rem;color:#F5A623;font-size:.75rem;font-weight:600}
+.lib-pedir-area{width:100%;resize:vertical;min-height:70px;box-sizing:border-box}
+#lib-avisos{position:fixed;right:1.25rem;bottom:4.5rem;z-index:10050;display:flex;flex-direction:column;gap:.5rem;max-width:340px}
+.lib-aviso{position:relative;background:#1E2235;color:#F1F3F9;border-left:4px solid #F5A623;border-radius:10px;padding:.75rem 2rem .75rem .9rem;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;font-size:.78rem;line-height:1.4;animation:libIn .25s ease-out}
+@keyframes libIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.lib-av-tit{font-weight:700;font-size:.82rem;margin-bottom:.2rem}
+.lib-av-link{margin-top:.3rem;color:#F5A623;font-weight:600;font-size:.72rem}
+.lib-av-x{position:absolute;top:.35rem;right:.45rem;background:none;border:none;color:#9CA3AF;cursor:pointer;font-size:.8rem}
+.lib-p-intro{font-size:.75rem;color:#9CA3AF;margin-bottom:.6rem}
+.lib-p-quem{font-weight:400;font-size:.72rem;color:#9CA3AF}
+.lib-p-desc{font-size:.76rem;font-weight:600;margin-top:.15rem}
+.lib-p-just{font-size:.74rem;color:#9CA3AF;font-style:italic;margin-top:.15rem}
+.lib-p-abrir{font-size:.74rem;font-weight:700;color:#F5A623;white-space:nowrap;align-self:center}
+.k-lib{font-size:.62rem;font-weight:700;color:#F5A623;background:rgba(245,166,35,.12);border-radius:3px;padding:.04rem .3rem}
+.metric-parados{margin-top:.3rem;font-size:.68rem;font-weight:700;color:#F5A623;cursor:pointer;display:inline-block}
+.metric-parados:hover{text-decoration:underline}
+body.light-theme .lib-aviso{background:#FFFFFF;color:#1F2937;box-shadow:0 8px 24px rgba(0,0,0,.15)}
+body.light-theme .lib-btn-sec{border-color:#D1D5DB;color:#4B5563}
+body.light-theme .metric-parados,body.light-theme .lib-av-link,body.light-theme .lib-p-abrir{color:#B45309}
 .btn-hdr-aud:hover{background:rgba(79,110,247,.12);border-color:#4F6EF7;color:#F1F3F9}
 .ma-oculto{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;font-size:.72rem;color:#6B7280;border:1px dashed #2A2F45;border-radius:9px;padding:.4rem .8rem;margin-bottom:1rem}
 .ma-oculto button{background:none;border:none;color:#4F6EF7;font-size:.72rem;font-weight:700;cursor:pointer;padding:0;font-family:'Inter',sans-serif}
@@ -7811,7 +8109,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30c</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30d</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -7820,6 +8118,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <input type="file" id="import-file" accept=".xlsx" style="display:none" onchange="importarExcel(this)"/>
       <button class="btn-hdr" onclick="fazerBackup()" title="Backup completo">💾</button>
       <button class="btn-hdr" onclick="document.getElementById('import-file').click()">⬆ Importar</button>
+      <button class="btn-hdr btn-hdr-lib" id="btn-hdr-liberacoes" onclick="abrirPainelLiberacoes()" style="display:none" title="Pedidos das atendentes aguardando sua liberação">🔐 0 liberações</button>
       <button class="btn-hdr btn-hdr-aud" id="btn-hdr-auditoria" onclick="abrirAuditoria()" style="display:none" title="Abrir a auditoria do mês">📑 Auditoria</button>
       <button class="btn-hdr btn-hdr-primary" onclick="openLead('new')">+ Novo Lead</button>
     </div>
@@ -7853,9 +8152,9 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
     <div class="metrics-grid">
       <div class="metric-card mc-blue clickable-card" onclick="abrirMetricaLeads('TODOS')">  <div class="metric-label">Leads no Período</div>  <div class="metric-value" id="m-total">—</div></div>
       <div class="metric-card mc-amber clickable-card" onclick="abrirMetricaLeads('EM ANDAMENTO')"> <div class="metric-label">Em Andamento</div>  <div class="metric-value" id="m-andamento">—</div></div>
-      <div class="metric-card mc-green clickable-card" onclick="abrirMetricaLeads('QUALIFICADO')"> <div class="metric-label">Qualificados em aberto</div>  <div class="metric-value" id="m-qualif">—</div><div class="metric-pct" id="m-qualif-pct"></div></div>
-      <div class="metric-card mc-amber2 clickable-card" onclick="abrirMetricaLeads('AGUARDANDO DOCUMENTOS')"><div class="metric-label">Ag. Documentos</div><div class="metric-value" id="m-agdocs">—</div></div>
-      <div class="metric-card mc-cyan clickable-card" onclick="abrirMetricaLeads('AGUARDANDO ASSINATURA')"><div class="metric-label">Ag. Assinatura</div> <div class="metric-value" id="m-agass">—</div></div>
+      <div class="metric-card mc-green clickable-card" onclick="abrirMetricaLeads('QUALIFICADO')"> <div class="metric-label">Qualificados em aberto</div>  <div class="metric-value" id="m-qualif">—</div><div class="metric-pct" id="m-qualif-pct"></div><div class="metric-parados" id="m-qualif-par" style="display:none" onclick="event.stopPropagation();abrirParadosEtapa('QUALIFICADO')"></div></div>
+      <div class="metric-card mc-amber2 clickable-card" onclick="abrirMetricaLeads('AGUARDANDO DOCUMENTOS')"><div class="metric-label">Ag. Documentos</div><div class="metric-value" id="m-agdocs">—</div><div class="metric-parados" id="m-agdocs-par" style="display:none" onclick="event.stopPropagation();abrirParadosEtapa('AGUARDANDO DOCUMENTOS')"></div></div>
+      <div class="metric-card mc-cyan clickable-card" onclick="abrirMetricaLeads('AGUARDANDO ASSINATURA')"><div class="metric-label">Ag. Assinatura</div> <div class="metric-value" id="m-agass">—</div><div class="metric-parados" id="m-agass-par" style="display:none" onclick="event.stopPropagation();abrirParadosEtapa('AGUARDANDO ASSINATURA')"></div></div>
       <div class="metric-card mc-purple clickable-card" onclick="abrirMetricaLeads('CONTRATO FECHADO')"><div class="metric-label">Contratos</div>     <div class="metric-value" id="m-contrato">—</div><div class="metric-pct" id="m-contrato-pct"></div></div>
       <div class="metric-card mc-red clickable-card" onclick="abrirMetricaLeads('SEM RESPOSTA')">   <div class="metric-label">Sem Resposta</div>  <div class="metric-value" id="m-semresp">—</div><div class="metric-pct" id="m-semresp-pct"></div></div>
       <div class="metric-card mc-slate clickable-card" onclick="abrirMetricaLeads('DESQUALIFICADO')"><div class="metric-label">Desqualificados</div><div class="metric-value" id="m-desq">—</div><div class="metric-pct" id="m-desq-pct"></div></div>
@@ -7972,7 +8271,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30c</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30d</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -8095,6 +8394,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
   <div class="modal-box">
     <div class="modal-head"><span class="modal-title" id="modal-lead-title">Lead</span><button class="modal-close" onclick="closeLead()">✕</button></div>
     <div class="modal-body">
+      <div id="lib-banner" style="display:none"></div>
       <div class="form-grid">
         <div class="f-group"><label class="f-label">Nome</label><input id="f-name" class="f-input" type="text" placeholder="Nome do lead"/></div>
         <div class="f-group"><label class="f-label">Telefone / WhatsApp</label><input id="f-phone" class="f-input" type="tel" placeholder="(87) 99999-0000" oninput="maskPhone(this)"/></div>
@@ -8382,6 +8682,18 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 
 <!-- MODAL LISTA DE LEADS (clicável de alertas/dashboard) -->
+<div id="modal-liberacoes" class="modal-overlay">
+  <div class="modal-box" style="max-width:600px">
+    <div class="modal-head">
+      <span class="modal-title">🔐 Liberações pendentes</span>
+      <button class="modal-close" onclick="fecharPainelLiberacoes()">✕</button>
+    </div>
+    <div class="modal-body" style="padding-top:.75rem">
+      <div class="lib-p-intro">Pedidos das atendentes para voltar status ou lançar data de mês anterior. Abra o card para conferir e decidir.</div>
+      <div id="liberacoes-content" style="display:flex;flex-direction:column;gap:.5rem;max-height:60vh;overflow-y:auto"></div>
+    </div>
+  </div>
+</div>
 <div id="modal-lead-list" class="modal-overlay">
   <div class="modal-box" style="max-width:560px">
     <div class="modal-head">
