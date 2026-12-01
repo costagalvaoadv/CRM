@@ -850,7 +850,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-11-30d';
+const APP_VERSAO='2026-12-01a';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -4023,11 +4023,16 @@ window.abrirListaLeads = function(leadIds, titulo, modo) {
   if (!leads.length) {
     el.innerHTML = `<div style="text-align:center;color:#6B7280;padding:1.5rem;font-size:.85rem">Nenhum lead encontrado.</div>`;
   } else {
-    el.innerHTML = leads.map(l => {
-      const sm = STATUS_META[l.status] || STATUS_META['EM ANDAMENTO'];
-      const wa = formatPhone(l.phone);
-      return `
-      <div class="llist-item" onclick="fecharListaLeads();openLead('${l.id}')">
+    el.innerHTML = leads.map(l => llistItemHTML(l, modo)).join('');
+  }
+  document.getElementById('modal-lead-list').style.display = 'flex';
+};
+// Um item da lista de leads (usado pelo 👁 Ver dos cards e pela lista da campanha)
+function llistItemHTML(l, modo, extra, classeExtra) {
+  const sm = STATUS_META[l.status] || STATUS_META['EM ANDAMENTO'];
+  const wa = formatPhone(l.phone);
+  return `
+      <div class="llist-item${classeExtra ? ' ' + classeExtra : ''}" onclick="fecharListaLeads();openLead('${l.id}')">
         <div class="llist-info">
           <div class="llist-name">${l.name || 'Sem Nome'}</div>
           <div class="llist-meta">
@@ -4035,15 +4040,13 @@ window.abrirListaLeads = function(leadIds, titulo, modo) {
             <span class="status-pill" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>
             <span class="llist-resp">${l.assignee || '—'}</span>
             ${modo ? eventoListaHTML(l, modo) : ''}
+            ${extra || ''}
             ${chegadaListaHTML(l)}
           </div>
         </div>
         ${wa ? `<a href="https://wa.me/${wa}" target="_blank" class="btn-wa-xs" onclick="event.stopPropagation()">WhatsApp</a>` : ''}
       </div>`;
-    }).join('');
-  }
-  document.getElementById('modal-lead-list').style.display = 'flex';
-};
+}
 // Data de chegada na lista: "Chegou em 25/11 às 09:42 (há 2 dias)"
 function chegadaListaHTML(l){
   const d=chegadaLead(l);
@@ -4712,16 +4715,90 @@ function getLeadsFiltrados(semStatus){
   // Qualificados e Contratos seguem a data do evento (qualificação / fechamento), não a data de chegada
   if(statusF==='QUALIFICADO_OU_POSTERIOR')return qualificadosPeriodo();
   if(statusF==='CONTRATO FECHADO')return contratosFechadosPeriodo();
-  let leads=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=ini&&d<=fim;});
+  let leads=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=ini&&d<=fim&&passaCampRel(l);});
   if(statusF!=='TODOS')leads=leads.filter(l=>l.status===statusF);
   return leads;
 }
+// ── Filtro de Campanha (Relatórios): vale para cards, gráficos, tabela, Excel, fora do expediente e diagnóstico ──
+const REL_SEM_CAMP='__SEM_CAMPANHA__';
+function campRelSel(){return document.getElementById('rel-campanha')?.value||'';}
+function passaCampRel(l){const c=campRelSel();if(!c)return true;return c===REL_SEM_CAMP?!l.campaign:l.campaign===c;}
+function nomeCampRel(c){return c===REL_SEM_CAMP?'Sem campanha':c;}
+function popularSelectCampRel(){
+  const sel=document.getElementById('rel-campanha');if(!sel)return;
+  const cur=sel.value;
+  let cfgCamps=[];try{cfgCamps=campanhasDinamicas||[];}catch(e){}
+  const set=new Set(cfgCamps.filter(Boolean));
+  let temSem=false;
+  allLeads.forEach(l=>{if(l.campaign)set.add(l.campaign);else temSem=true;});
+  const lista=[...set].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true,sensitivity:'base'}));
+  const h='<option value="">Todas as campanhas</option>'+lista.map(c=>`<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('')+(temSem?`<option value="${REL_SEM_CAMP}">Sem campanha</option>`:'');
+  if(sel.dataset.h!==h){sel.innerHTML=h;sel.dataset.h=h;}
+  sel.value=(cur&&(cur===REL_SEM_CAMP?temSem:set.has(cur)))?cur:'';
+  sel.classList.toggle('rel-select-ativo',!!sel.value);
+}
+window.limparCampRel=function(){const sel=document.getElementById('rel-campanha');if(sel)sel.value='';renderRelatorios();};
+window.filtrarCampRel=function(c){
+  popularSelectCampRel();
+  const sel=document.getElementById('rel-campanha');if(sel)sel.value=c;
+  fecharListaLeads();renderRelatorios();
+  document.getElementById('view-relatorios')?.scrollIntoView({behavior:'smooth',block:'start'});
+};
+// Lista ao clicar na barra do gráfico "Leads por Campanha":
+// contratos fechados no período (destacados no topo) + todos os leads que chegaram no período por essa campanha
+window.abrirListaCampanhaRel=function(c){
+  const{ini,fim}=getRelDateRange();
+  const ehCamp=l=>c===REL_SEM_CAMP?!l.campaign:l.campaign===c;
+  const nome=nomeCampRel(c);
+  const chegaram=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=ini&&d<=fim&&ehCamp(l);});
+  const chegaramIds=new Set(chegaram.map(l=>l.id));
+  const contratos=allLeads.filter(l=>{if(l.status!=='CONTRATO FECHADO'||!ehCamp(l))return false;const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;})
+    .sort((a,b)=>getDataFechamento(b)-getDataFechamento(a));
+  const contratosIds=new Set(contratos.map(l=>l.id));
+  const qualif=allLeads.filter(l=>{
+    if(!ehCamp(l))return false;
+    if(!isQualificadoOuPosterior(l.status)&&l.status!=='DESQUALIFICADO')return false;
+    const d=entrouQualificadoEm(l);return d&&d>=ini&&d<=fim;
+  });
+  const demais=chegaram.filter(l=>!contratosIds.has(l.id)).sort((a,b)=>(chegadaLead(b)?.getTime()||0)-(chegadaLead(a)?.getTime()||0));
+  const conv=chegaram.length?Math.round(contratos.length/chegaram.length*100):0;
+  const honor=contratos.reduce((s,l)=>s+(parseFloat(l.valorHonorarios)||0),0);
+  const semHonor=contratos.filter(l=>!(parseFloat(l.valorHonorarios)>0)).length;
+  const brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+  const fmtD=d=>`${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+  const per=`${fmtD(ini)} a ${fmtD(fim)}`;
+  const tagHon=l=>{const v=parseFloat(l.valorHonorarios);return v>0?`<span class="llist-honor">💰 ${brl(v)}</span>`:'';};
+  const itemContrato=l=>llistItemHTML(l,'fech',tagHon(l)+(chegaramIds.has(l.id)?'':'<span class="tag-chegou-antes" title="O lead chegou antes do período, mas o contrato foi fechado dentro dele (regra dos relatórios)">chegou antes do período</span>'),'llist-contrato');
+  const itemDemais=l=>{
+    // Fechou contrato fora do período (ex.: chegou neste mês e fechou no mês seguinte): mostra a data para não confundir
+    const extra=l.status==='CONTRATO FECHADO'?eventoListaHTML(l,'fech')+'<span class="tag-chegou-antes" title="Contrato fechado fora do período selecionado, por isso não entra na contagem de contratos deste período">fechado fora do período</span>':'';
+    return llistItemHTML(l,null,extra);
+  };
+  document.getElementById('lead-list-title').textContent=`📢 ${nome}`;
+  document.getElementById('lead-list-content').innerHTML=`
+    <div class="camp-lista-per">Período: ${per}</div>
+    <div class="camp-lista-kpis">
+      <div><strong>${chegaram.length}</strong><span>leads chegaram</span></div>
+      <div><strong style="color:#10B981">${qualif.length}</strong><span>qualificados</span></div>
+      <div><strong style="color:#8B5CF6">${contratos.length}</strong><span>contratos fechados</span></div>
+      <div><strong style="color:#4F6EF7">${conv}%</strong><span>conversão</span></div>
+    </div>
+    ${contratos.length?`<div class="camp-lista-honor">Honorários registrados nos contratos: <strong>${brl(honor)}</strong>${semHonor?` · ${semHonor} contrato${semHonor>1?'s':''} sem valor lançado`:''}</div>`:''}
+    <div class="camp-lista-sec">🤝 Contratos fechados no período (${contratos.length})</div>
+    ${contratos.length?contratos.map(itemContrato).join(''):'<div class="camp-lista-vazio">Nenhum contrato fechado por esta campanha no período.</div>'}
+    <div class="camp-lista-sec">📋 Demais leads que chegaram no período (${demais.length})</div>
+    ${demais.length?demais.map(itemDemais).join(''):'<div class="camp-lista-vazio">Nenhum outro lead desta campanha no período.</div>'}
+    ${campRelSel()===c?'':`<button class="camp-lista-btn" onclick="filtrarCampRel(window._campListaAtual)">Filtrar o relatório inteiro por esta campanha</button>`}`;
+  window._campListaAtual=c;
+  document.getElementById('modal-lead-list').style.display='flex';
+};
 // Leads que ENTRARAM em Qualificado no período (mesmo que tenham chegado antes), do mais recente para o mais antigo
 function qualificadosPeriodo(){
   const{ini,fim}=getRelDateRange();
   return allLeads.filter(l=>{
     // Regrediu (voltou para Em Andamento ou Sem Resposta): não conta, pois não está qualificado nem avançou
     if(!isQualificadoOuPosterior(l.status)&&l.status!=='DESQUALIFICADO')return false;
+    if(!passaCampRel(l))return false;
     const d=entrouQualificadoEm(l);return d&&d>=ini&&d<=fim;
   }).sort((a,b)=>entrouQualificadoEm(b)-entrouQualificadoEm(a));
 }
@@ -4729,7 +4806,7 @@ function qualificadosPeriodo(){
 function contratosFechadosPeriodo(){
   const{ini,fim}=getRelDateRange();
   return allLeads.filter(l=>{
-    if(l.status!=='CONTRATO FECHADO')return false;
+    if(l.status!=='CONTRATO FECHADO'||!passaCampRel(l))return false;
     const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;
   }).sort((a,b)=>getDataFechamento(b)-getDataFechamento(a));
 }
@@ -4737,6 +4814,7 @@ function contratosFechadosPeriodo(){
 function desqualificouDepois(l){return l.status==='DESQUALIFICADO'&&!!entrouQualificadoEm(l);}
 
 window.renderRelatorios=function(){
+  popularSelectCampRel();
   const leads=getLeadsFiltrados(false);const leadsAll=getLeadsFiltrados(true);
   const{ini:relIni,fim:relFim}=getRelDateRange();
   const contratosPeriodo=contratosFechadosPeriodo();
@@ -4769,8 +4847,9 @@ window.renderRelatorios=function(){
   renderChart('chart-tipo','doughnut',['Salário Maternidade','Geral'],[tipos.SM,tipos.Geral],['#10B981','#4F6EF7']);
   const atend={};leadsAll.forEach(l=>{atend[l.assignee||'—']=(atend[l.assignee||'—']||0)+1;});
   renderChart('chart-atend','bar',Object.keys(atend),Object.values(atend),['#4F6EF7','#10B981','#F5A623','#8B5CF6']);
-  const camp={};leadsAll.forEach(l=>{camp[l.campaign||'Sem campanha']=(camp[l.campaign||'Sem campanha']||0)+1;});
-  renderChart('chart-camp','bar',Object.keys(camp),Object.values(camp),['#8B5CF6','#4F6EF7','#10B981','#F5A623']);
+  const camp={};leadsAll.forEach(l=>{const k=l.campaign||REL_SEM_CAMP;camp[k]=(camp[k]||0)+1;});
+  const campKeys=Object.keys(camp).sort((a,b)=>camp[b]-camp[a]);
+  renderChart('chart-camp','bar',campKeys.map(nomeCampRel),campKeys.map(k=>camp[k]),['#8B5CF6','#4F6EF7','#10B981','#F5A623'],i=>abrirListaCampanhaRel(campKeys[i]));
   // Coluna extra com a data do evento quando o filtro é Qualificados ou Contratos
   const statusTab=relKpiFilter||document.getElementById('rel-status')?.value||'TODOS';
   const modoTab=statusTab==='QUALIFICADO_OU_POSTERIOR'?'qualif':statusTab==='CONTRATO FECHADO'?'fech':null;
@@ -4790,13 +4869,13 @@ window.renderRelatorios=function(){
 function leadsChegadosEntre(ini,fim){return allLeads.filter(l=>{const d=chegadaLead(l);return d&&d>=ini&&d<=fim;});}
 function renderForaExpRel(ini,fim){
   const el=document.getElementById('fora-exp-card');if(!el)return;
-  const st=calcForaStats(leadsChegadosEntre(ini,fim));
+  const st=calcForaStats(leadsChegadosEntre(ini,fim).filter(passaCampRel));
   window._foraRelIds=st.fora.map(l=>l.id);
   const maxF=Math.max(1,...st.faixas.map(f=>f.dentro+f.fora)),maxD=Math.max(1,...st.dias.map(d=>d.dentro+d.fora));
   const barra=(x,max)=>`<div class="fe-hb"><span>${x.r}</span><div class="fe-tr"><i class="d" style="width:${x.dentro/max*100}%"></i><i class="f" style="width:${x.fora/max*100}%"></i></div><b>${x.dentro+x.fora}</b></div>`;
   const pv=v=>v===null||v===undefined?'—':numBR(v)+'%';
   el.innerHTML=`
-    <div class="fe-head"><div class="chart-title" style="margin-bottom:0">🌙 Atendimento fora do expediente</div><span class="fe-exp">Expediente humano: ${st.hIni} às ${st.hFim} · segue o período do filtro</span></div>
+    <div class="fe-head"><div class="chart-title" style="margin-bottom:0">🌙 Atendimento fora do expediente</div><span class="fe-exp">Expediente humano: ${st.hIni} às ${st.hFim} · segue o período${campRelSel()?' e a campanha':''} do filtro</span></div>
     <div class="fe-kpis">
       <div class="fe-kpi ${st.fora.length?'fe-click':''}" ${st.fora.length?`onclick="abrirListaLeads(window._foraRelIds,'Leads que chegaram fora do expediente')"`:''}><strong>${pv(st.pctFora)}</strong><span>dos leads chegaram fora do expediente (${st.fora.length} de ${st.comCheg})</span></div>
       <div class="fe-kpi"><strong>${st.mediaFora===null?'—':formatMin(st.mediaFora)}</strong><span>tempo médio de atendimento, contado da abertura do expediente</span></div>
@@ -4835,8 +4914,8 @@ function renderFunilDiagnostico(){
   const mesBStr=bInput?.value||mesStrOffset(-1);
   const rangeA=getMesRange(mesAStr);
   const rangeB=getMesRange(mesBStr);
-  const leadsA=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=rangeA.ini&&d<=rangeA.fim;});
-  const leadsB=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=rangeB.ini&&d<=rangeB.fim;});
+  const leadsA=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=rangeA.ini&&d<=rangeA.fim&&passaCampRel(l);});
+  const leadsB=allLeads.filter(l=>{const d=l.createdAt?.toDate?.();return d&&d>=rangeB.ini&&d<=rangeB.fim&&passaCampRel(l);});
   const cA=getFunilStatusCounts(leadsA);
   const cB=getFunilStatusCounts(leadsB);
 
@@ -4901,6 +4980,7 @@ function renderFunilDiagnostico(){
   }else{
     texto=`⚖️ As etapas se moveram em direções opostas: qualificação ${dQ>0?'melhorou':'piorou'} (${pp(dQ)}) enquanto o fechamento ${dF>0?'melhorou':'piorou'} (${pp(dF)}).`;
   }
+  if(campRelSel())texto=`📢 Campanha ${nomeCampRel(campRelSel())}: `+texto.replace(/^\S+\s/,'');
   document.getElementById('funil-diag-texto').textContent=texto;
 
   // ── Gráfico comparativo ──
@@ -4922,10 +5002,17 @@ window.getLeadsFiltrados=getLeadsFiltrados;
 window.getContratosFechadosPeriodo=contratosFechadosPeriodo;
 window.getQualificadosPeriodo=qualificadosPeriodo;
 
-function renderChart(id,type,labels,data,colors){
+function renderChart(id,type,labels,data,colors,onBarClick){
   const canvas=document.getElementById(id);if(!canvas)return;
   if(chartInstances[id])chartInstances[id].destroy();
-  chartInstances[id]=new Chart(canvas,{type,data:{labels,datasets:[{data,backgroundColor:type==='doughnut'?colors:colors,borderColor:'transparent',borderRadius:type==='bar'?6:0,borderWidth:0}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:type!=='bar',labels:{color:'#9CA3AF',font:{family:'Inter',size:11}}}},scales:type==='bar'?{x:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}},y:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}}}:{}}});
+  const opts={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:type!=='bar',labels:{color:'#9CA3AF',font:{family:'Inter',size:11}}}},scales:type==='bar'?{x:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}},y:{ticks:{color:'#9CA3AF'},grid:{color:'#1E2130'}}}:{}};
+  if(onBarClick){
+    // Clique em qualquer ponto da coluna (não só na barra), para funcionar também nas barras baixas
+    opts.interaction={mode:'index',intersect:false};
+    opts.onClick=(e,els)=>{if(els&&els.length)onBarClick(els[0].index);};
+    opts.onHover=(e,els)=>{const t=e?.native?.target;if(t)t.style.cursor=els&&els.length?'pointer':'default';};
+  }
+  chartInstances[id]=new Chart(canvas,{type,data:{labels,datasets:[{data,backgroundColor:type==='doughnut'?colors:colors,borderColor:'transparent',borderRadius:type==='bar'?6:0,borderWidth:0}]},options:opts});
 }
 window.exportarExcel=function(){
   // Qualificados e Contratos (select ou card) seguem a data do evento, igual aos números dos cards.
@@ -4949,7 +5036,8 @@ window.exportarExcel=function(){
     return{'Data':l.createdAt?.toDate?formatDate(l.createdAt.toDate()):'—','Nome':l.name||'','Telefone':l.phone||'','Tipo':l.tipo==='SM'?'SM':'Geral','Campanha':l.campaign||'','Status':statusTxt,'Data Qualificação':dQual?formatDate(dQual):'','Data Fechamento':dFech?formatDate(dFech):'','Honorários (R$)':hon,'Entrada no relatório':entrada,'Atendente':l.assignee||'',...colunasTempoExport(l),'Nota':l.currentNote||'','Próx.FU':l.nextFollowup?formatDate(l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup)):'—'};
   });
   const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Leads');
-  XLSX.writeFile(wb,`CRM_${new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')}.xlsx`);
+  const campArq=campRelSel()?'_'+nomeCampRel(campRelSel()).replace(/[^\w\-]+/g,'-').replace(/^-+|-+$/g,''):'';
+  XLSX.writeFile(wb,`CRM${campArq}_${new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')}.xlsx`);
 };
 window.imprimirRelatorio=()=>window.print();
 
@@ -6791,6 +6879,35 @@ thead th{padding:.65rem .9rem;text-align:left;font-size:.65rem;font-weight:700;t
 .rel-label{font-size:.65rem;font-weight:700;color:#9CA3AF;text-transform:uppercase;letter-spacing:.05em}
 .rel-select,.rel-date{background:#1E2235;border:1px solid #2A2F45;border-radius:7px;padding:.45rem .8rem;color:#F1F3F9;font-size:.8rem;font-family:'Inter',sans-serif;outline:none;transition:border-color .2s}
 .rel-select:focus,.rel-date:focus{border-color:#4F6EF7}
+.rel-camp-wrap{display:flex;align-items:center;gap:.3rem}
+#rel-campanha{max-width:220px}
+.rel-select.rel-select-ativo{border-color:#8B5CF6;background:rgba(139,92,246,.14);color:#C4B5FD;font-weight:600}
+body.light-theme .rel-select.rel-select-ativo{background:#F3EEFF;border-color:#8B5CF6;color:#5B21B6}
+.rel-camp-x{display:none;background:transparent;border:1px solid #2A2F45;color:#9CA3AF;border-radius:7px;padding:.4rem .55rem;font-size:.72rem;cursor:pointer;line-height:1}
+.rel-camp-x:hover{border-color:#EF4444;color:#EF4444}
+.rel-select-ativo+.rel-camp-x{display:inline-block}
+.chart-hint{font-size:.62rem;font-weight:400;color:#6B7280;text-transform:none;letter-spacing:0}
+.camp-lista-per{font-size:.72rem;color:#9CA3AF}
+.camp-lista-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:.4rem}
+.camp-lista-kpis>div{background:#1A1D2E;border:1px solid #2A2F45;border-radius:8px;padding:.55rem .4rem;text-align:center;display:flex;flex-direction:column;gap:.1rem}
+.camp-lista-kpis strong{font-size:1.15rem;color:#F1F3F9}
+.camp-lista-kpis span{font-size:.62rem;color:#9CA3AF;text-transform:uppercase;letter-spacing:.03em}
+.camp-lista-honor{font-size:.74rem;color:#9CA3AF}
+.camp-lista-honor strong{color:#10B981}
+.camp-lista-sec{font-size:.7rem;font-weight:700;color:#9CA3AF;text-transform:uppercase;letter-spacing:.05em;margin-top:.5rem;padding-bottom:.25rem;border-bottom:1px solid #2A2F45}
+.camp-lista-vazio{font-size:.78rem;color:#6B7280;padding:.4rem 0}
+.llist-item.llist-contrato{border-left:3px solid #8B5CF6;background:rgba(139,92,246,.08)}
+.llist-honor{font-size:.7rem;font-weight:600;color:#F5A623;white-space:nowrap}
+.tag-chegou-antes{display:inline-block;font-size:.62rem;font-weight:600;color:#9CA3AF;background:rgba(156,163,175,.12);border:1px solid rgba(156,163,175,.35);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.camp-lista-btn{margin-top:.6rem;background:#4F6EF7;color:#fff;border:none;border-radius:7px;padding:.55rem .9rem;font-size:.78rem;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif}
+.camp-lista-btn:hover{filter:brightness(1.1)}
+body.light-theme .camp-lista-kpis>div{background:#F8F9FC;border-color:#E2E5EE}
+body.light-theme .camp-lista-kpis strong{color:#1A1D2E}
+body.light-theme .camp-lista-kpis span,body.light-theme .camp-lista-per,body.light-theme .camp-lista-honor,body.light-theme .camp-lista-sec{color:#4B5563}
+body.light-theme .camp-lista-sec{border-color:#E2E5EE}
+body.light-theme .llist-item.llist-contrato{background:#F5F0FF;border-color:#E2E5EE;border-left-color:#8B5CF6}
+body.light-theme .llist-honor{color:#B45309}
+body.light-theme .rel-camp-x{border-color:#E2E5EE}
 .rel-btns{display:flex;gap:.4rem;margin-left:auto;align-items:flex-end}
 .btn-export{background:#10B981;color:#fff;border:none;border-radius:7px;padding:.45rem .9rem;font-size:.76rem;font-weight:600;cursor:pointer}
 .btn-print{background:#1E2235;border:1px solid #2A2F45;color:#9CA3AF;border-radius:7px;padding:.45rem .9rem;font-size:.76rem;font-weight:600;cursor:pointer}
@@ -8109,7 +8226,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-11-30d</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01a</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8252,6 +8369,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
           <div class="rel-group"><label class="rel-label">Até</label><input id="rel-data-fim" class="rel-date" type="date" onchange="renderRelatorios()"/></div>
         </div>
         <div class="rel-group"><label class="rel-label">Status</label><select id="rel-status" class="rel-select" onchange="relKpiFilter=null;renderRelatorios()"><option value="TODOS">Todos</option><option value="EM ANDAMENTO">Em Andamento</option><option value="QUALIFICADO_OU_POSTERIOR">Qualificados no período</option><option value="AGUARDANDO DOCUMENTOS">Ag. Documentos</option><option value="AGUARDANDO ASSINATURA">Ag. Assinatura</option><option value="CONTRATO FECHADO">Contrato Fechado</option><option value="DESQUALIFICADO">Desqualificado</option><option value="SEM RESPOSTA">Sem Resposta</option></select></div>
+        <div class="rel-group"><label class="rel-label">Campanha</label><div class="rel-camp-wrap"><select id="rel-campanha" class="rel-select" onchange="renderRelatorios()" title="Filtra todo o relatório pela campanha escolhida"><option value="">Todas as campanhas</option></select><button class="rel-camp-x" onclick="limparCampRel()" title="Voltar para todas as campanhas">✕</button></div></div>
         <div class="rel-btns"><button class="btn-export" style="background:#4F6EF7" onclick="abrirAuditoria()">📑 Auditoria</button><button class="btn-export" onclick="exportarExcel()">⬇ Excel</button><button class="btn-print" onclick="imprimirRelatorio()">🖨 PDF</button></div>
       </div>
       <div class="rel-kpis">
@@ -8266,12 +8384,12 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <div class="chart-card"><div class="chart-title">Distribuição por Status</div><div class="chart-container"><canvas id="chart-status"></canvas></div></div>
         <div class="chart-card"><div class="chart-title">Leads por Tipo</div><div class="chart-container"><canvas id="chart-tipo"></canvas></div></div>
         <div class="chart-card"><div class="chart-title">Leads por Atendente</div><div class="chart-container"><canvas id="chart-atend"></canvas></div></div>
-        <div class="chart-card"><div class="chart-title">Leads por Campanha</div><div class="chart-container"><canvas id="chart-camp"></canvas></div></div>
+        <div class="chart-card"><div class="chart-title">Leads por Campanha <span class="chart-hint">· clique na barra para ver os leads</span></div><div class="chart-container"><canvas id="chart-camp"></canvas></div></div>
       </div>
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-11-30d</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01a</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
