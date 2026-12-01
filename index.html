@@ -878,7 +878,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-01c';
+const APP_VERSAO='2026-12-01d';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -4051,20 +4051,38 @@ window.abrirListaLeads = function(leadIds, titulo, modo) {
   if (!leads.length) {
     el.innerHTML = `<div style="text-align:center;color:#6B7280;padding:1.5rem;font-size:.85rem">Nenhum lead encontrado.</div>`;
   } else {
-    el.innerHTML = leads.map(l => llistItemHTML(l, modo)).join('');
+    el.innerHTML = resumoServicosHTML(leads, modo==='fech') + leads.map(l => llistItemHTML(l, modo)).join('');
   }
   document.getElementById('modal-lead-list').style.display = 'flex';
+};
+// ── Resumo por benefício no topo das listas (etiquetas clicáveis filtram a lista) ──
+const SERV_CURTO={SM:'SM',AA:'Aux. Acidente',BPC:'BPC/LOAS',OUTROS:'Outros'};
+function resumoServicosHTML(leads, comHonor){
+  if(!leads.length)return '';
+  const cont={},hon={};
+  leads.forEach(l=>{const sv=servicoDoLead(l);cont[sv]=(cont[sv]||0)+1;const v=parseFloat(l.valorHonorarios);if(v>0)hon[sv]=(hon[sv]||0)+v;});
+  const ordem=SERVICOS.map(x=>x[0]).filter(k=>cont[k]);
+  const chips=`<button class="serv-chip serv-chip-todos ativo" onclick="filtrarListaServ(this,'')">Todos · ${leads.length}</button>`+
+    ordem.map(k=>`<button class="serv-chip serv-${k}" onclick="filtrarListaServ(this,'${k}')" title="Mostrar só ${SERVICO_LABEL[k]}">${cont[k]} ${SERVICO_LABEL[k]}</button>`).join('');
+  const brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:0});
+  const honTxt=comHonor&&Object.keys(hon).length?`<div class="serv-honor">Honorários lançados: ${ordem.filter(k=>hon[k]).map(k=>`${SERV_CURTO[k]} <b>${brl(hon[k])}</b>`).join(' · ')}</div>`:'';
+  return `<div class="serv-resumo"><div class="serv-chips">${chips}</div>${honTxt}</div>`;
+}
+window.filtrarListaServ=function(btn,sv){
+  const box=btn.closest('#lead-list-content');if(!box)return;
+  box.querySelectorAll('.serv-chip').forEach(b=>b.classList.toggle('ativo',b===btn));
+  box.querySelectorAll('.llist-item').forEach(it=>{it.style.display=(!sv||it.dataset.serv===sv)?'':'none';});
 };
 // Um item da lista de leads (usado pelo 👁 Ver dos cards e pela lista da campanha)
 function llistItemHTML(l, modo, extra, classeExtra) {
   const sm = STATUS_META[l.status] || STATUS_META['EM ANDAMENTO'];
   const wa = formatPhone(l.phone);
   return `
-      <div class="llist-item${classeExtra ? ' ' + classeExtra : ''}" onclick="fecharListaLeads();openLead('${l.id}')">
+      <div class="llist-item${classeExtra ? ' ' + classeExtra : ''}" data-serv="${servicoDoLead(l)}" onclick="fecharListaLeads();openLead('${l.id}')">
         <div class="llist-info">
           <div class="llist-name">${l.name || 'Sem Nome'}</div>
           <div class="llist-meta">
-            ${l.tipo ? `<span class="tipo-tag tipo-${l.tipo==='SM'?'sm':'geral'}">${l.tipo==='SM'?'SM':'Geral'}</span>` : ''}
+            <span class="serv-tag serv-${servicoDoLead(l)}">${SERV_CURTO[servicoDoLead(l)]||'Outros'}</span>
             <span class="status-pill" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>
             <span class="llist-resp">${l.assignee || '—'}</span>
             ${modo ? eventoListaHTML(l, modo) : ''}
@@ -4812,6 +4830,7 @@ window.abrirListaCampanhaRel=function(c){
       <div><strong style="color:#4F6EF7">${conv}%</strong><span>conversão</span></div>
     </div>
     ${contratos.length?`<div class="camp-lista-honor">Honorários registrados nos contratos: <strong>${brl(honor)}</strong>${semHonor?` · ${semHonor} contrato${semHonor>1?'s':''} sem valor lançado`:''}</div>`:''}
+    ${resumoServicosHTML([...contratos,...demais],false)}
     <div class="camp-lista-sec">🤝 Contratos fechados no período (${contratos.length})</div>
     ${contratos.length?contratos.map(itemContrato).join(''):'<div class="camp-lista-vazio">Nenhum contrato fechado por esta campanha no período.</div>'}
     <div class="camp-lista-sec">📋 Demais leads que chegaram no período (${demais.length})</div>
@@ -6952,6 +6971,27 @@ body.light-theme .rel-select.rel-select-ativo{background:#F3EEFF;border-color:#8
 .camp-lista-vazio{font-size:.78rem;color:#6B7280;padding:.4rem 0}
 .llist-item.llist-contrato{border-left:3px solid #8B5CF6;background:rgba(139,92,246,.08)}
 .llist-honor{font-size:.7rem;font-weight:600;color:#F5A623;white-space:nowrap}
+.serv-resumo{display:flex;flex-direction:column;gap:.35rem;padding-bottom:.55rem;border-bottom:1px solid #2A2F45;margin-bottom:.15rem}
+.serv-chips{display:flex;flex-wrap:wrap;gap:.35rem}
+.serv-chip{font-family:'Inter',sans-serif;font-size:.72rem;font-weight:700;padding:.3rem .65rem;border-radius:7px;border:1px solid transparent;cursor:pointer;background:rgba(156,163,175,.12);color:#9CA3AF}
+.serv-chip:hover{filter:brightness(1.15)}
+.serv-chip.ativo{border-color:currentColor;box-shadow:0 0 0 1px currentColor inset}
+.serv-chip-todos{background:rgba(79,110,247,.14);color:#7B93FA}
+.serv-SM{background:rgba(236,72,153,.14);color:#F472B6}
+.serv-AA{background:rgba(245,166,35,.14);color:#F5A623}
+.serv-BPC{background:rgba(6,182,212,.14);color:#22D3EE}
+.serv-OUTROS{background:rgba(156,163,175,.14);color:#9CA3AF}
+.serv-tag{font-size:.62rem;font-weight:700;padding:1px 7px;border-radius:4px;white-space:nowrap}
+.serv-honor{font-size:.72rem;color:#9CA3AF}
+.serv-honor b{color:#10B981;font-weight:700}
+body.light-theme .serv-resumo{border-color:#E2E5EE}
+body.light-theme .serv-chip-todos{background:#EEF1FE;color:#3B5BDB}
+body.light-theme .serv-SM{background:#FCE7F3;color:#BE185D}
+body.light-theme .serv-AA{background:#FEF3C7;color:#B45309}
+body.light-theme .serv-BPC{background:#CFFAFE;color:#0E7490}
+body.light-theme .serv-OUTROS{background:#F3F4F6;color:#4B5563}
+body.light-theme .serv-honor{color:#4B5563}
+body.light-theme .serv-honor b{color:#047857}
 .tag-chegou-antes{display:inline-block;font-size:.62rem;font-weight:600;color:#9CA3AF;background:rgba(156,163,175,.12);border:1px solid rgba(156,163,175,.35);border-radius:4px;padding:1px 6px;white-space:nowrap}
 .camp-lista-btn{margin-top:.6rem;background:#4F6EF7;color:#fff;border:none;border-radius:7px;padding:.55rem .9rem;font-size:.78rem;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif}
 .camp-lista-btn:hover{filter:brightness(1.1)}
@@ -8280,7 +8320,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01c</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01d</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8453,7 +8493,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01c</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01d</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
