@@ -479,6 +479,26 @@ function textoPeriodoReal(ini,fim){
   return `📅 <b>${f(ini)} a ${f(fimV)}</b>${fim>agora?' (até hoje)':''} · gerado em ${f(agora)} às ${hm}`;
 }
 function chegouNoPeriodo(l,ini,fim){const d=l.createdAt?.toDate?.();return !!d&&d>=ini&&d<=fim;}
+// Período escrito de forma concreta: "em dezembro", "de setembro a dezembro" ou "de 10/11 a 25/11"
+function textoPeriodoConcreto(ini,fim){
+  const MESES=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+  const hoje=new Date();
+  const anoTxt=d=>d.getFullYear()!==hoje.getFullYear()?' de '+d.getFullYear():'';
+  const ultimoDia=new Date(fim.getFullYear(),fim.getMonth()+1,0).getDate();
+  const fimEhHoje=fim.getFullYear()===hoje.getFullYear()&&fim.getMonth()===hoje.getMonth()&&fim.getDate()===hoje.getDate();
+  const mesesInteiros=ini.getDate()===1&&(fim.getDate()===ultimoDia||fimEhHoje);
+  if(mesesInteiros){
+    if(ini.getFullYear()===fim.getFullYear()&&ini.getMonth()===fim.getMonth())return `em ${MESES[ini.getMonth()]}${anoTxt(ini)}`;
+    return `de ${MESES[ini.getMonth()]}${anoTxt(ini)} a ${MESES[fim.getMonth()]}${anoTxt(fim)}`;
+  }
+  const dm=d=>`${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}`;
+  return `de ${dm(ini)} a ${dm(fim)}`;
+}
+// Contratos fechados no período, pela data do fechamento (regra dos relatórios), chegue o lead quando chegar
+function contratosFechadosDash(ini,fim){
+  return leadsBaseDash().filter(l=>{if(l.status!=='CONTRATO FECHADO')return false;const d=getDataFechamento(l);return d&&d>=ini&&d<=fim;})
+    .sort((a,b)=>getDataFechamento(b)-getDataFechamento(a));
+}
 // Base do Dashboard: gestora vê o escritório inteiro; atendente vê só os próprios leads
 function leadsBaseDash(){return currentUser?.role==='gestora'?allLeads:allLeads.filter(l=>l.assignee===currentUser?.nome);}
 const ETAPAS_PARADOS=[['QUALIFICADO','qualificado','qualificados'],['AGUARDANDO DOCUMENTOS','em Ag. Documentos','em Ag. Documentos'],['AGUARDANDO ASSINATURA','em Ag. Assinatura','em Ag. Assinatura']];
@@ -503,6 +523,13 @@ function renderMetrics(){
   [['EM ANDAMENTO','s-andamento'],['QUALIFICADO','s-qualif'],['AGUARDANDO DOCUMENTOS','s-agdocs'],['AGUARDANDO ASSINATURA','s-agass'],['CONTRATO FECHADO','s-contrato'],['SEM RESPOSTA','s-semresp'],['DESQUALIFICADO','s-desq']].forEach(([st,id])=>{
     const n=mo.filter(l=>l.status===st).length;set(id,n);set(id+'-pct',pctS(n));
   });
+  // Contratos: número grande = fechados no período (data do fechamento). Linha de baixo = quantos deles chegaram no período e o % sobre os que chegaram
+  const perTxt=textoPeriodoConcreto(ini,fim);
+  const fechados=contratosFechadosDash(ini,fim);
+  const nCoorte=mo.filter(l=>l.status==='CONTRATO FECHADO').length;
+  set('s-contrato-lbl',`Contratos fechados ${perTxt}`);
+  set('s-contrato',fechados.length);
+  set('s-contrato-pct',`${nCoorte} ${nCoorte===1?'chegou':'chegaram'} ${perTxt}`+(tot?` · ${Math.round(nCoorte/tot*100)}% dos ${tot}`:''));
   // Alerta: leads parados desde antes do início do período (Qualificado, Ag. Documentos, Ag. Assinatura)
   const par=paradosDash(ini);
   const box=document.getElementById('dash-parados');
@@ -520,6 +547,12 @@ function renderMetrics(){
 // Lista ao clicar nos cards: leads que chegaram no período e hoje estão no status escolhido
 window.abrirSafraLeads=function(status){
   const{ini,fim}=getDateRange(dashPeriodo,dashDataIni,dashDataFim);
+  if(status==='CONTRATO FECHADO'){
+    const fechados=contratosFechadosDash(ini,fim);
+    const tagAntes=l=>chegouNoPeriodo(l,ini,fim)?'':`<span class="tag-chegou-antes" title="O lead chegou antes do período, mas o contrato foi fechado dentro dele (regra dos relatórios)">chegou ${textoAntesDe(ini)}</span>`;
+    abrirListaLeads(fechados.map(l=>l.id),`Contratos fechados ${textoPeriodoConcreto(ini,fim)}`,'fech',tagAntes);
+    return;
+  }
   const mo=leadsBaseDash().filter(l=>chegouNoPeriodo(l,ini,fim)&&(status==='TODOS'||l.status===status));
   const nome=status==='TODOS'?'Leads que chegaram no período':`Chegaram no período e hoje estão em ${STATUS_META[status]?.label||status}`;
   abrirListaLeads(mo.map(l=>l.id),nome,status==='TODOS'?undefined:(status==='CONTRATO FECHADO'?'fech':'etapa'));
@@ -878,7 +911,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-01d';
+const APP_VERSAO='2026-12-01e';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -4040,7 +4073,7 @@ window.avancarEtapaFollowup=avancarEtapa;
 
 // ─── MODAL LISTA DE LEADS CLICÁVEL ───
 // modo opcional: 'qualif' (mostra e ordena pela data em que se qualificou) ou 'fech' (pela data de fechamento do contrato)
-window.abrirListaLeads = function(leadIds, titulo, modo) {
+window.abrirListaLeads = function(leadIds, titulo, modo, extraFn) {
   const dataModo = l => modo==='qualif' ? entrouQualificadoEm(l) : modo==='fech' ? getDataFechamento(l) : (modo==='etapa'||modo==='parado') ? dataEntradaStatus(l) : chegadaLead(l);
   const leads = leadIds.map(id => allLeads.find(l => l.id === id)).filter(Boolean)
     .sort((a,b) => modo==='parado'
@@ -4051,7 +4084,7 @@ window.abrirListaLeads = function(leadIds, titulo, modo) {
   if (!leads.length) {
     el.innerHTML = `<div style="text-align:center;color:#6B7280;padding:1.5rem;font-size:.85rem">Nenhum lead encontrado.</div>`;
   } else {
-    el.innerHTML = resumoServicosHTML(leads, modo==='fech') + leads.map(l => llistItemHTML(l, modo)).join('');
+    el.innerHTML = resumoServicosHTML(leads, modo==='fech') + leads.map(l => llistItemHTML(l, modo, extraFn ? extraFn(l) : '')).join('');
   }
   document.getElementById('modal-lead-list').style.display = 'flex';
 };
@@ -8320,7 +8353,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01d</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01e</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8369,7 +8402,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <div class="metric-card mc-green clickable-card" onclick="abrirSafraLeads('QUALIFICADO')"><div class="metric-label">Qualificados</div><div class="metric-value" id="s-qualif">—</div><div class="metric-pct" id="s-qualif-pct"></div></div>
         <div class="metric-card mc-amber2 clickable-card" onclick="abrirSafraLeads('AGUARDANDO DOCUMENTOS')"><div class="metric-label">Ag. Documentos</div><div class="metric-value" id="s-agdocs">—</div><div class="metric-pct" id="s-agdocs-pct"></div></div>
         <div class="metric-card mc-cyan clickable-card" onclick="abrirSafraLeads('AGUARDANDO ASSINATURA')"><div class="metric-label">Ag. Assinatura</div><div class="metric-value" id="s-agass">—</div><div class="metric-pct" id="s-agass-pct"></div></div>
-        <div class="metric-card mc-purple clickable-card" onclick="abrirSafraLeads('CONTRATO FECHADO')"><div class="metric-label">Contrato Fechado</div><div class="metric-value" id="s-contrato">—</div><div class="metric-pct" id="s-contrato-pct"></div></div>
+        <div class="metric-card mc-purple clickable-card" onclick="abrirSafraLeads('CONTRATO FECHADO')"><div class="metric-label" id="s-contrato-lbl">Contratos fechados</div><div class="metric-value" id="s-contrato">—</div><div class="metric-pct" id="s-contrato-pct"></div></div>
         <div class="metric-card mc-red clickable-card" onclick="abrirSafraLeads('SEM RESPOSTA')"><div class="metric-label">Sem Resposta</div><div class="metric-value" id="s-semresp">—</div><div class="metric-pct" id="s-semresp-pct"></div></div>
         <div class="metric-card mc-slate clickable-card" onclick="abrirSafraLeads('DESQUALIFICADO')"><div class="metric-label">Desqualificados</div><div class="metric-value" id="s-desq">—</div><div class="metric-pct" id="s-desq-pct"></div></div>
       </div>
@@ -8493,7 +8526,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01d</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01e</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
