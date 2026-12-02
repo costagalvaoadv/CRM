@@ -391,6 +391,7 @@ function startLeadsListener(){
 }
 function renderAll(){
   atualizarLiberacoes();
+  atualizarBotaoDuplicados();
   renderAlertaMeta();
   renderAutoauditoriaArea();
   renderFuFilterBtns();
@@ -911,7 +912,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-01e';
+const APP_VERSAO='2026-12-02a';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -1868,6 +1869,133 @@ function mostrarAvisoLib(l,n){
   box.appendChild(a);
   setTimeout(()=>a.remove(),30000);
 }
+// ─── TELEFONE: aviso de celular sem o 9 + varredura de duplicados (gestora) ───
+function digitosTel(p){return String(p||'').replace(/\D/g,'').replace(/^0+/,'');}
+// Celular de 8 dígitos (DDD + número começando com 6, 7, 8 ou 9): devolve o número com o 9; senão, null
+function sugerirNove(p){
+  const d=digitosTel(p);
+  if(d.length===10&&/^[1-9]{2}[6-9]/.test(d))return `(${d.slice(0,2)}) 9${d.slice(2,6)}-${d.slice(6)}`;
+  return null;
+}
+window.verificarNove=function(){
+  const el=document.getElementById('f-phone'),box=document.getElementById('f-phone-aviso');
+  if(!el||!box)return;
+  const sug=sugerirNove(el.value);
+  if(!sug){box.style.display='none';box.innerHTML='';return;}
+  box.innerHTML=`<div>⚠️ Parece faltar o 9 neste celular, confira.</div><div class="tel-aviso-sug">Sugestão: <b>${sug}</b><button type="button" class="tel-aviso-btn" onclick="usarSugestaoNove()">Usar este número</button></div>`;
+  box.style.display='block';
+};
+// Enquanto digita: só esconde o aviso quando o número ficar certo (o aviso aparece ao sair do campo)
+window.atualizarAvisoNove=function(){
+  const box=document.getElementById('f-phone-aviso');
+  if(box&&box.style.display==='block')verificarNove();
+};
+window.usarSugestaoNove=function(){
+  const el=document.getElementById('f-phone');if(!el)return;
+  const sug=sugerirNove(el.value);if(sug)el.value=sug;
+  verificarNove();el.focus();
+};
+// Chave usada só na varredura: ignora formatação, o 55 do país (se vier de importação) e a falta do 9
+function chaveDuplicidade(p){
+  let d=digitosTel(p);
+  if(d.length>=12&&d.startsWith('55'))d=d.slice(2);
+  if(d.length<10)return '';
+  if(d.length===10&&/^[1-9]{2}[6-9]/.test(d))d=d.slice(0,2)+'9'+d.slice(2);
+  return d;
+}
+function formatarChaveTel(k){
+  if(k.length===11)return `(${k.slice(0,2)}) ${k.slice(2,7)}-${k.slice(7)}`;
+  if(k.length===10)return `(${k.slice(0,2)}) ${k.slice(2,6)}-${k.slice(6)}`;
+  return k;
+}
+function dataChegadaLead(l){const d=tsToDate(l.dataPrimeiroContato)||tsToDate(l.createdAt);return d?d.getTime():0;}
+function gruposDuplicados(){
+  const mapa=new Map();
+  allLeads.forEach(l=>{
+    if(l.duplicado)return;
+    const k=chaveDuplicidade(l.phone);if(!k)return;
+    if(!mapa.has(k))mapa.set(k,[]);
+    mapa.get(k).push(l);
+  });
+  const out=[];
+  mapa.forEach((ls,k)=>{
+    if(ls.length<2)return;
+    if(ls.every(l=>l.dupNaoDuplicado===k))return; // gestora já disse que são pessoas diferentes
+    out.push({chave:k,leads:ls.sort((a,b)=>dataChegadaLead(a)-dataChegadaLead(b))});
+  });
+  return out.sort((a,b)=>Math.max(...b.leads.map(dataChegadaLead))-Math.max(...a.leads.map(dataChegadaLead)));
+}
+function atualizarBotaoDuplicados(){
+  const btn=document.getElementById('btn-hdr-duplicados');if(!btn)return;
+  if(!ehGestora()){btn.style.display='none';return;}
+  const n=gruposDuplicados().length;
+  btn.style.display=n?'inline-block':'none';
+  btn.textContent=`🔁 ${n} ${n===1?'duplicado':'duplicados'}`;
+  if(document.getElementById('modal-dup'))renderListaDuplicados();
+}
+window.abrirDuplicados=function(){
+  if(!ehGestora())return;
+  if(document.getElementById('modal-dup')){renderListaDuplicados();return;}
+  document.body.insertAdjacentHTML('beforeend',`<div class="modal-camp-overlay" id="modal-dup" onclick="if(event.target===this)fecharDuplicados()">
+    <div class="modal-camp-box dup-box">
+      <div class="modal-camp-head"><span class="modal-camp-title">🔁 Leads com o mesmo telefone</span><button class="modal-close" onclick="fecharDuplicados()">✕</button></div>
+      <div class="modal-camp-body">
+        <div class="dup-intro">Cada grupo tem o mesmo número, inclusive quando um cadastro ficou sem o 9. Abra os leads, decida qual fica e marque o outro como duplicado. Se forem pessoas diferentes usando o mesmo número (ex.: mãe e filho), clique em <b>São pessoas diferentes</b>.</div>
+        <div id="dup-lista"></div>
+      </div>
+    </div>
+  </div>`);
+  renderListaDuplicados();
+};
+window.fecharDuplicados=function(){document.getElementById('modal-dup')?.remove();};
+function renderListaDuplicados(){
+  const el=document.getElementById('dup-lista');if(!el)return;
+  const gs=gruposDuplicados();
+  if(!gs.length){el.innerHTML='<div class="modal-camp-empty">✅ Nenhum lead duplicado na base.</div>';return;}
+  el.innerHTML=gs.map(g=>`<div class="dup-grupo">
+    <div class="dup-grupo-head"><span>📞 ${escHtml(formatarChaveTel(g.chave))}</span><span class="dup-qtd">${g.leads.length} cadastros</span></div>
+    ${g.leads.map(l=>{
+      const st=STATUS_META[l.status]||{color:'#9CA3AF',bg:'rgba(156,163,175,.12)',label:l.status||'Sem status'};
+      const dt=dataChegadaLead(l);
+      const sem9=!!sugerirNove(l.phone);
+      return `<div class="dup-item">
+        <div class="dup-info">
+          <div class="dup-nome">${escHtml(l.name||'Sem Nome')} <span class="dup-status" style="color:${st.color};background:${st.bg}">${escHtml(st.label)}</span></div>
+          <div class="dup-meta">${escHtml(l.phone||'')}${sem9?' <span class="dup-sem9">sem o 9</span>':''} · ${escHtml(l.assignee||'—')} · ${escHtml(l.campaign||'sem campanha')} · chegou em ${dt?new Date(dt).toLocaleDateString('pt-BR'):'—'}</div>
+        </div>
+        <div class="dup-acoes"><button type="button" class="btn-hdr" onclick="fecharDuplicados();openLead('${l.id}')">Abrir</button><button type="button" class="btn-hdr btn-hdr-danger" onclick="marcarDuplicado('${l.id}')">É duplicado</button></div>
+      </div>`;}).join('')}
+    <div class="dup-grupo-foot"><button type="button" class="dup-link" onclick="naoSaoDuplicados('${g.chave}')">São pessoas diferentes</button></div>
+  </div>`).join('');
+}
+window.marcarDuplicado=async function(id){
+  if(!ehGestora())return;
+  const l=allLeads.find(x=>x.id===id);if(!l)return;
+  const g=gruposDuplicados().find(gr=>gr.leads.some(x=>x.id===id));
+  const fica=g?g.leads.filter(x=>x.id!==id):[];
+  const umSo=fica.length===1?fica[0]:null;
+  const alertaContrato=l.status==='CONTRATO FECHADO'?'\n\n⚠️ ATENÇÃO: este cadastro está como CONTRATO FECHADO.':'';
+  if(!confirm(`Marcar "${l.name||'Sem Nome'}" ${l.phone||''} como duplicado${umSo?` e manter "${umSo.name||'Sem Nome'}" ${umSo.phone||''}`:''}?\n\nEste cadastro vai para Desqualificado com a nota "Lead duplicado", sai do follow-up e deixa de aparecer nesta lista.${alertaContrato}`))return;
+  const nota=`Lead duplicado${umSo?` de "${umSo.name||'Sem Nome'}" ${umSo.phone||''}`:''}. Marcado pela gestora na varredura de duplicados.`;
+  try{
+    await updateDoc(doc(db,'leads',id),{
+      status:'DESQUALIFICADO',duplicado:true,duplicadoDe:umSo?umSo.id:null,nextFollowup:null,currentNote:nota,
+      log:arrayUnion({user:currentUser?.nome||'—',note:nota,ts:new Date().toISOString(),statusChange:l.status!=='DESQUALIFICADO'?'DESQUALIFICADO':null})
+    });
+    showToast('Lead marcado como duplicado.','success');
+  }catch(e){showToast('Erro ao marcar como duplicado: '+(e.message||e),'error');}
+};
+window.naoSaoDuplicados=async function(chave){
+  if(!ehGestora())return;
+  const g=gruposDuplicados().find(gr=>gr.chave===chave);if(!g)return;
+  if(!confirm(`Confirmar que estes ${g.leads.length} cadastros são pessoas diferentes?\n\n${g.leads.map(l=>'• '+(l.name||'Sem Nome')).join('\n')}\n\nO grupo sai desta lista. Se chegar um novo cadastro com este número, ele volta a aparecer.`))return;
+  try{
+    const b=writeBatch(db);
+    g.leads.forEach(l=>b.update(doc(db,'leads',l.id),{dupNaoDuplicado:chave}));
+    await b.commit();
+    showToast('Grupo marcado como pessoas diferentes.','success');
+  }catch(e){showToast('Erro ao salvar: '+(e.message||e),'error');}
+};
 window.abrirPainelLiberacoes=function(){renderPainelLiberacoes();document.getElementById('modal-liberacoes').style.display='flex';};
 window.fecharPainelLiberacoes=()=>document.getElementById('modal-liberacoes').style.display='none';
 function renderPainelLiberacoes(){
@@ -4374,6 +4502,7 @@ window.openLead=function(id){
   document.getElementById('modal-lead-title').textContent=l?`Editar — ${l.name||'Sem Nome'}`:'Novo Lead';
   document.getElementById('f-name').value    =l?.name||'';
   document.getElementById('f-phone').value   =l?.phone||'';
+  verificarNove();
   document.getElementById('f-status').value  =l?.status||'';
   document.getElementById('f-status').classList.remove('campo-erro');
   document.getElementById('f-tipo').value    =servicoDoLead(l);
@@ -4545,6 +4674,14 @@ window.saveLead=async function(){
     tempoRespostaMin:tempos.tempoRespostaMin,
     foraExpediente:tempos.foraExpediente
   };
+  // Aviso: celular digitado sem o 9 (só quando o número é novo ou foi alterado)
+  const sugNove=sugerirNove(phone);
+  const leadAntesTel=editingLeadId?allLeads.find(l=>l.id===editingLeadId):null;
+  if(sugNove&&(!leadAntesTel||digitosTel(leadAntesTel.phone)!==digitosTel(phone))){
+    if(!confirm(`⚠️ Parece faltar o 9 neste celular: ${phone}\n\nSugestão: ${sugNove}\n\nOK = salvar assim mesmo\nCancelar = voltar e conferir (o botão "Usar este número" fica embaixo do telefone)`)){
+      cancelarSalvar();verificarNove();document.getElementById('f-phone').focus();return;
+    }
+  }
   const phoneNorm=normalizePhone(phone);
   if(phoneNorm){
     const dup=allLeads.find(l=>l.id!==editingLeadId&&normalizePhone(l.phone)===phoneNorm);
@@ -8151,6 +8288,36 @@ body.light-theme .ma-verde .ma-titulo{color:#059669}
 
 
 /* Botão fixo da auditoria + faixa oculta */
+/* Aviso de celular sem o 9 */
+.tel-aviso{margin-top:.4rem;padding:.5rem .65rem;border-radius:8px;border:1px solid rgba(245,166,35,.5);background:rgba(245,166,35,.1);color:#F5A623;font-size:.74rem;font-weight:600;line-height:1.45}
+.tel-aviso-sug{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-top:.2rem;color:#F1F3F9;font-weight:500}
+.tel-aviso-btn{border:none;border-radius:6px;background:#F5A623;color:#0B0D14;font-size:.72rem;font-weight:700;padding:.25rem .6rem;cursor:pointer}
+.tel-aviso-btn:hover{filter:brightness(1.08)}
+body.light-theme .tel-aviso{background:#FFF7E6;border-color:#F5C26B;color:#B26A00}
+body.light-theme .tel-aviso-sug{color:#1A1D2E}
+/* Varredura de duplicados */
+.btn-hdr-dup{border-color:rgba(239,68,68,.55)!important;color:#F87171!important;background:rgba(239,68,68,.08)!important;font-weight:700}
+.btn-hdr-dup:hover{background:rgba(239,68,68,.16)!important}
+.dup-box{max-width:680px}
+.dup-intro{font-size:.76rem;color:#9CA3AF;line-height:1.5;margin-bottom:.9rem}
+.dup-grupo{border:1px solid #1E2235;border-radius:10px;margin-bottom:.75rem;overflow:hidden}
+.dup-grupo-head{display:flex;justify-content:space-between;align-items:center;padding:.5rem .75rem;background:#13161F;font-size:.8rem;font-weight:700;color:#F1F3F9}
+.dup-qtd{font-size:.7rem;font-weight:600;color:#F87171}
+.dup-item{display:flex;justify-content:space-between;align-items:center;gap:.75rem;padding:.6rem .75rem;border-top:1px solid #1E2235}
+.dup-info{min-width:0}
+.dup-nome{font-size:.82rem;font-weight:700;color:#F1F3F9;display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.dup-status{font-size:.64rem;font-weight:700;padding:.1rem .45rem;border-radius:20px}
+.dup-meta{font-size:.72rem;color:#9CA3AF;margin-top:.2rem;line-height:1.4}
+.dup-sem9{font-size:.64rem;font-weight:700;color:#F5A623;background:rgba(245,166,35,.12);padding:.05rem .4rem;border-radius:20px}
+.dup-acoes{display:flex;gap:.4rem;flex-shrink:0}
+.dup-grupo-foot{padding:.45rem .75rem;border-top:1px solid #1E2235;text-align:right}
+.dup-link{background:none;border:none;color:#8FA3FF;font-size:.72rem;font-weight:600;cursor:pointer;text-decoration:underline}
+body.light-theme .dup-grupo,body.light-theme .dup-item,body.light-theme .dup-grupo-foot{border-color:#E2E5EE}
+body.light-theme .dup-grupo-head{background:#F5F6FA;color:#1A1D2E}
+body.light-theme .dup-nome{color:#1A1D2E}
+body.light-theme .dup-meta,body.light-theme .dup-intro{color:#5A6378}
+body.light-theme .dup-link{color:#4F6EF7}
+@media(max-width:600px){.dup-item{flex-direction:column;align-items:flex-start}}
 .btn-hdr-aud{border-color:rgba(79,110,247,.45);color:#8FA3FF}
 /* ── Liberações da gestora ── */
 .btn-hdr-lib{border-color:rgba(245,166,35,.6)!important;color:#F5A623!important;background:rgba(245,166,35,.1)!important;font-weight:700;animation:libPulse 2s ease-in-out infinite}
@@ -8363,6 +8530,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <button class="btn-hdr" onclick="fazerBackup()" title="Backup completo">💾</button>
       <button class="btn-hdr" onclick="document.getElementById('import-file').click()">⬆ Importar</button>
       <button class="btn-hdr btn-hdr-lib" id="btn-hdr-liberacoes" onclick="abrirPainelLiberacoes()" style="display:none" title="Pedidos das atendentes aguardando sua liberação">🔐 0 liberações</button>
+      <button class="btn-hdr btn-hdr-dup" id="btn-hdr-duplicados" onclick="abrirDuplicados()" style="display:none" title="Leads cadastrados mais de uma vez com o mesmo telefone">🔁 0 duplicados</button>
       <button class="btn-hdr btn-hdr-aud" id="btn-hdr-auditoria" onclick="abrirAuditoria()" style="display:none" title="Abrir a auditoria do mês">📑 Auditoria</button>
       <button class="btn-hdr btn-hdr-primary" onclick="openLead('new')">+ Novo Lead</button>
     </div>
@@ -8652,7 +8820,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div id="lib-banner" style="display:none"></div>
       <div class="form-grid">
         <div class="f-group"><label class="f-label">Nome</label><input id="f-name" class="f-input" type="text" placeholder="Nome do lead"/></div>
-        <div class="f-group"><label class="f-label">Telefone / WhatsApp</label><input id="f-phone" class="f-input" type="tel" placeholder="(87) 99999-0000" oninput="maskPhone(this)"/></div>
+        <div class="f-group"><label class="f-label">Telefone / WhatsApp</label><input id="f-phone" class="f-input" type="tel" placeholder="(87) 99999-0000" oninput="maskPhone(this);atualizarAvisoNove()" onblur="verificarNove()"/><div id="f-phone-aviso" class="tel-aviso" style="display:none"></div></div>
         <div class="f-group"><label class="f-label">Tipo de Serviço</label><select id="f-tipo" class="f-select" onchange="togglePartoField();calcHonorarios();atualizarSelectCampanha(false)"><option value="SM">Salário-Maternidade</option><option value="AA">Auxílio-Acidente</option><option value="BPC">BPC/LOAS</option><option value="OUTROS">Outros Previdenciários</option></select></div>
         <div class="f-group"><label class="f-label">Campanha</label><div class="campaign-add-wrap"><select id="f-campaign" class="f-select" style="flex:1"></select><button class="btn-add-campaign" onclick="adicionarNovaCampanha()" title="Adicionar nova campanha">+ Nova</button></div></div>
         <div class="f-group"><label class="f-label">Status</label><select id="f-status" class="f-select" onchange="this.classList.remove('campo-erro');toggleHonorariosField()"><option value="" disabled>Selecione o status...</option><option value="EM ANDAMENTO">Em Andamento</option><option value="QUALIFICADO">Qualificado</option><option value="AGUARDANDO DOCUMENTOS">📄 Ag. Documentos</option><option value="AGUARDANDO ASSINATURA">✍️ Ag. Assinatura</option><option value="CONTRATO FECHADO">Contrato Fechado</option><option value="DESQUALIFICADO">Desqualificado</option><option value="SEM RESPOSTA">Sem Resposta</option></select></div>
