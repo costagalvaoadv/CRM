@@ -66,11 +66,11 @@ function getTrilha(tipo){ return tipo==='SM'?TRILHA_SM_LABELS:TRILHA_GERAL_LABEL
 function getTrilhaDias(tipo){ return tipo==='SM'?TRILHA_SM_DIAS:TRILHA_GERAL_DIAS; }
 
 // ─── SERVIÇOS (detalhe do lead). O campo tipo (SM/GERAL) continua regendo trilha, honorários e relatórios ───
-const SERVICOS=[['SM','Salário-Maternidade'],['AA','Auxílio-Acidente'],['BPC','BPC/LOAS'],['OUTROS','Outros Previdenciários']];
+const SERVICOS=[['SM','Salário-Maternidade'],['AA','Auxílio-Acidente'],['AD','Auxílio-Doença'],['BPC','BPC/LOAS'],['OUTROS','Outros Previdenciários']];
 const SERVICO_LABEL=Object.fromEntries(SERVICOS);
 const CAMP_SERV_OPCOES=[...SERVICOS,['TODOS','Canal geral (todos os serviços)']];
 const CAMP_GERAIS=['redes sociais','indicacao','organico','outro','google meu negocio'];
-let campanhasServicos={}; // { nomeDaCampanha: 'SM'|'AA'|'BPC'|'OUTROS'|'TODOS' } definido no Gerenciar Campanhas
+let campanhasServicos={}; // { nomeDaCampanha: 'SM'|'AA'|'AD'|'BPC'|'OUTROS'|'TODOS' } definido no Gerenciar Campanhas
 function tipoDoServico(s){return s==='SM'?'SM':'GERAL';}
 function servicoAutoCampanha(nome){
   const n=String(nome||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
@@ -78,6 +78,7 @@ function servicoAutoCampanha(nome){
   if(CAMP_GERAIS.includes(n))return 'TODOS';
   if(/\bbpc\b|\bloas\b|zika/.test(n))return 'BPC';
   if(/^aa\b|acidente/.test(n))return 'AA';
+  if(/^ad\b|\bauxd\b|doenca|incapacidade/.test(n))return 'AD';
   if(/\bsm\b|^l-?i{1,3}\b|existe um prazo|semanas|gravida|maternidade/.test(n))return 'SM';
   return null; // a classificar
 }
@@ -87,7 +88,7 @@ function servicoDoLead(l){
   if(SERVICO_LABEL[l.servico])return l.servico;
   if(l.tipo==='SM')return 'SM';
   const c=servicoDaCampanha(l.campaign);
-  return (c==='AA'||c==='BPC')?c:'OUTROS';
+  return (c==='AA'||c==='AD'||c==='BPC')?c:'OUTROS';
 }
 
 // ─── AUTH ───
@@ -912,7 +913,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-02a';
+const APP_VERSAO='2026-12-04a';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -3743,6 +3744,7 @@ window.gerarMensagemFUP = async function(id) {
   if(noteL.includes('aposentadoria')) area='Aposentadoria';
   if(noteL.includes('auxílio')||noteL.includes('doença')) area='Auxílio-Doença';
   if(noteL.includes('revisão')) area='Revisão de Benefício';
+  if(servicoDoLead(l)==='AD') area='Auxílio-Doença';
 
   let partoInfo = '';
   if (l.dataParto) {
@@ -4217,7 +4219,7 @@ window.abrirListaLeads = function(leadIds, titulo, modo, extraFn) {
   document.getElementById('modal-lead-list').style.display = 'flex';
 };
 // ── Resumo por benefício no topo das listas (etiquetas clicáveis filtram a lista) ──
-const SERV_CURTO={SM:'SM',AA:'Aux. Acidente',BPC:'BPC/LOAS',OUTROS:'Outros'};
+const SERV_CURTO={SM:'SM',AA:'Aux. Acidente',AD:'Aux. Doença',BPC:'BPC/LOAS',OUTROS:'Outros'};
 function resumoServicosHTML(leads, comHonor){
   if(!leads.length)return '';
   const cont={},hon={};
@@ -5545,8 +5547,8 @@ window.renderCampList = function() {
     el.innerHTML = '<div class="modal-camp-empty">Nenhuma campanha cadastrada</div>';
     return;
   }
-  const ordemServ = ['SM','AA','BPC','OUTROS','TODOS',''];
-  const tituloServ = { SM:'Salário-Maternidade', AA:'Auxílio-Acidente', BPC:'BPC/LOAS', OUTROS:'Outros Previdenciários', TODOS:'Canais gerais (aparecem em todos)', '':'A classificar (aparecem em todos até definir)' };
+  const ordemServ = ['SM','AA','AD','BPC','OUTROS','TODOS',''];
+  const tituloServ = { SM:'Salário-Maternidade', AA:'Auxílio-Acidente', AD:'Auxílio-Doença', BPC:'BPC/LOAS', OUTROS:'Outros Previdenciários', TODOS:'Canais gerais (aparecem em todos)', '':'A classificar (aparecem em todos até definir)' };
   const itens = campanhasDinamicas.map((c,i) => ({ c, i, s: servicoDaCampanha(c) || '' }));
   el.innerHTML = ordemServ.map(sv => {
     const grupo = itens.filter(x => x.s === sv);
@@ -7149,6 +7151,7 @@ body.light-theme .rel-select.rel-select-ativo{background:#F3EEFF;border-color:#8
 .serv-chip-todos{background:rgba(79,110,247,.14);color:#7B93FA}
 .serv-SM{background:rgba(236,72,153,.14);color:#F472B6}
 .serv-AA{background:rgba(245,166,35,.14);color:#F5A623}
+.serv-AD{background:rgba(167,139,250,.14);color:#A78BFA}
 .serv-BPC{background:rgba(6,182,212,.14);color:#22D3EE}
 .serv-OUTROS{background:rgba(156,163,175,.14);color:#9CA3AF}
 .serv-tag{font-size:.62rem;font-weight:700;padding:1px 7px;border-radius:4px;white-space:nowrap}
@@ -7158,6 +7161,7 @@ body.light-theme .serv-resumo{border-color:#E2E5EE}
 body.light-theme .serv-chip-todos{background:#EEF1FE;color:#3B5BDB}
 body.light-theme .serv-SM{background:#FCE7F3;color:#BE185D}
 body.light-theme .serv-AA{background:#FEF3C7;color:#B45309}
+body.light-theme .serv-AD{background:#EDE9FE;color:#6D28D9}
 body.light-theme .serv-BPC{background:#CFFAFE;color:#0E7490}
 body.light-theme .serv-OUTROS{background:#F3F4F6;color:#4B5563}
 body.light-theme .serv-honor{color:#4B5563}
@@ -8520,7 +8524,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-01e</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04a</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8694,7 +8698,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-01e</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04a</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -8821,7 +8825,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="form-grid">
         <div class="f-group"><label class="f-label">Nome</label><input id="f-name" class="f-input" type="text" placeholder="Nome do lead"/></div>
         <div class="f-group"><label class="f-label">Telefone / WhatsApp</label><input id="f-phone" class="f-input" type="tel" placeholder="(87) 99999-0000" oninput="maskPhone(this);atualizarAvisoNove()" onblur="verificarNove()"/><div id="f-phone-aviso" class="tel-aviso" style="display:none"></div></div>
-        <div class="f-group"><label class="f-label">Tipo de Serviço</label><select id="f-tipo" class="f-select" onchange="togglePartoField();calcHonorarios();atualizarSelectCampanha(false)"><option value="SM">Salário-Maternidade</option><option value="AA">Auxílio-Acidente</option><option value="BPC">BPC/LOAS</option><option value="OUTROS">Outros Previdenciários</option></select></div>
+        <div class="f-group"><label class="f-label">Tipo de Serviço</label><select id="f-tipo" class="f-select" onchange="togglePartoField();calcHonorarios();atualizarSelectCampanha(false)"><option value="SM">Salário-Maternidade</option><option value="AA">Auxílio-Acidente</option><option value="AD">Auxílio-Doença</option><option value="BPC">BPC/LOAS</option><option value="OUTROS">Outros Previdenciários</option></select></div>
         <div class="f-group"><label class="f-label">Campanha</label><div class="campaign-add-wrap"><select id="f-campaign" class="f-select" style="flex:1"></select><button class="btn-add-campaign" onclick="adicionarNovaCampanha()" title="Adicionar nova campanha">+ Nova</button></div></div>
         <div class="f-group"><label class="f-label">Status</label><select id="f-status" class="f-select" onchange="this.classList.remove('campo-erro');toggleHonorariosField()"><option value="" disabled>Selecione o status...</option><option value="EM ANDAMENTO">Em Andamento</option><option value="QUALIFICADO">Qualificado</option><option value="AGUARDANDO DOCUMENTOS">📄 Ag. Documentos</option><option value="AGUARDANDO ASSINATURA">✍️ Ag. Assinatura</option><option value="CONTRATO FECHADO">Contrato Fechado</option><option value="DESQUALIFICADO">Desqualificado</option><option value="SEM RESPOSTA">Sem Resposta</option></select></div>
         <div class="f-group"><label class="f-label">Atendente</label><select id="f-assignee" class="f-select"></select></div>
