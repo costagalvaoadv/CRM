@@ -393,6 +393,7 @@ function startLeadsListener(){
 function renderAll(){
   atualizarLiberacoes();
   atualizarBotaoDuplicados();
+  atualizarBotaoConferencia();
   renderAlertaMeta();
   renderAutoauditoriaArea();
   renderFuFilterBtns();
@@ -913,7 +914,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-04a';
+const APP_VERSAO='2026-12-04b';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -2393,7 +2394,72 @@ function conversoesPendentes(nome){
     return d&&d>=CONF_CONV_DESDE&&faltasConferencia(l).length>0;
   }).sort((a,b)=>getDataFechamento(a)-getDataFechamento(b));
 }
-function conferenciaAtrasada(l){const d=getDataFechamento(l);return !!d&&(Date.now()-d)>86400000;}
+// Prazos da conferência em dias úteis: conta a partir do dia seguinte à conversão e vence no fim do dia útil
+const CONF_PRAZO_DU=1,CONF_ESCALA_DU=2;
+function fimPrazoDiasUteis(d,n){const x=new Date(d);x.setHours(12,0,0,0);let c=0;for(let i=0;i<60&&c<n;i++){x.setDate(x.getDate()+1);if(ehDiaUtil(x))c++;}x.setHours(23,59,59,999);return x;}
+function conferenciaAtrasada(l){const d=getDataFechamento(l);return !!d&&Date.now()>fimPrazoDiasUteis(d,CONF_PRAZO_DU);}
+// Passou de 2 dias úteis: sobe para o alerta da gestora
+function conferenciaEscalada(l){const d=getDataFechamento(l);return !!d&&Date.now()>fimPrazoDiasUteis(d,CONF_ESCALA_DU);}
+// Conversões registradas sem data de fechamento ou sem valor de honorários (limpeza do histórico, só gestora)
+function conversoesSemDados(){
+  return allLeads.filter(l=>l.status==='CONTRATO FECHADO'&&(!l.dataFechamentoContrato||!(parseFloat(l.valorHonorarios)>0)))
+    .sort((a,b)=>(getDataFechamento(b)||0)-(getDataFechamento(a)||0));
+}
+window.abrirConversoesSemDados=function(){
+  const lista=conversoesSemDados();
+  let m=document.getElementById('modal-sem-dados');
+  if(!m){m=document.createElement('div');m.id='modal-sem-dados';m.className='modal-overlay';m.onclick=e=>{if(e.target===m)m.style.display='none';};document.body.appendChild(m);}
+  m.innerHTML=`<div class="modal-box" style="max-width:760px"><div class="modal-head"><span class="modal-title">💰 Conversões sem data ou honorários (${lista.length})</span><button class="modal-close" onclick="document.getElementById('modal-sem-dados').style.display='none'">✕</button></div>
+    <div class="modal-body" style="padding-bottom:1.2rem"><div class="cp-intro">Leads em Contrato Fechado sem a data de fechamento ou sem o valor dos honorários. Clique para abrir o lead, preencher e salvar. Cada um sai da lista assim que for completado.</div>
+    ${lista.length?`<div class="cp-lista">${lista.map(l=>{const d=getDataFechamento(l);const falta=[];if(!l.dataFechamentoContrato)falta.push('Data de fechamento');if(!(parseFloat(l.valorHonorarios)>0))falta.push('Valor dos honorários');
+      return `<div class="cp-li" onclick="abrirLeadSemDados('${l.id}')"><div class="cp-li-h"><b>${escHtml(l.name||'Sem nome')}</b><span class="cp-at">${escHtml(l.assignee||'Sem atendente')}</span><span class="cp-data">convertido em ${d?dataCurta(localDateStr(d)):'—'}</span>${l.liberacaoPendente?'<span class="cp-data">🔐 aguardando liberação</span>':''}<span class="cp-abrir">Abrir ›</span></div><div class="cp-falta">Falta: ${falta.map(t=>`<span>${t}</span>`).join('')}</div></div>`;}).join('')}</div>`:'<div class="aa-msg ok">Todas as conversões estão com data e honorários. 🎉</div>'}</div></div>`;
+  m.style.display='flex';
+};
+window.abrirLeadSemDados=function(id){const m=document.getElementById('modal-sem-dados');if(m)m.style.display='none';openLead(id);};
+// Contador fixo de conferências pendentes no topo (atendente vê as próprias; gestora vê todas)
+function atualizarBotaoConferencia(){
+  const btn=document.getElementById('btn-hdr-conf');if(!btn)return;
+  if(!currentUser){btn.style.display='none';return;}
+  const cp=conversoesPendentes(ehGestora()?null:currentUser.nome);
+  const n=cp.length,atr=cp.some(conferenciaAtrasada);
+  btn.style.display=n?'inline-block':'none';
+  btn.classList.toggle('r',atr);
+  btn.textContent=`📁 ${n} ${n===1?'conferência pendente':'conferências pendentes'}`;
+  btn.title=atr?'Tem conferência fora do prazo de 1 dia útil. Clique para ver o que falta em cada cliente.':'Conversões com itens da conferência por marcar. Clique para ver o que falta em cada cliente.';
+}
+// ── Conferência logo após registrar a conversão ──
+let confPos=null;
+function abrirConfPosConversao(id,nome,tipo,marcados){
+  confPos={id,nome,tipo,marc:{...(marcados||{})}};
+  let m=document.getElementById('modal-conf-pos');
+  if(!m){m=document.createElement('div');m.id='modal-conf-pos';m.className='modal-overlay';m.style.zIndex='1300';document.body.appendChild(m);}
+  renderConfPos();m.style.display='flex';
+}
+function renderConfPos(){
+  const m=document.getElementById('modal-conf-pos');if(!m||!confPos)return;
+  const its=itensChecklist({tipo:confPos.tipo});
+  const okN=its.filter(i=>confPos.marc[i.k]).length,tudo=okN===its.length;
+  m.innerHTML=`<div class="modal-box" style="max-width:560px"><div class="modal-head"><span class="modal-title">🎉 Conversão registrada</span><button class="modal-close" onclick="fecharConfPos()">✕</button></div>
+    <div class="modal-body" style="padding-bottom:1.2rem">
+      <div class="cpp-cliente">${escHtml(confPos.nome||'Sem nome')}</div>
+      <div class="cpp-sub">O que já foi feito? Marque agora tudo o que você já concluiu. O que ficar sem marcar vira pendência deste cliente, com prazo de 1 dia útil.</div>
+      <div class="cc-chips cpp-chips">${its.map(i=>`<button type="button" class="cc-chip ${confPos.marc[i.k]?'ok':''}" onclick="toggleConfPos('${i.k}')">${confPos.marc[i.k]?'✓':'○'} ${escHtml(i.label)}</button>`).join('')}</div>
+      <div class="cpp-rodape"><span class="cpp-cont ${tudo?'ok':''}">${okN} de ${its.length} concluídos</span><button type="button" class="btn-save" onclick="fecharConfPos()">${tudo?'Tudo certo, concluir':'Concluir e deixar o restante pendente'}</button></div>
+    </div></div>`;
+}
+window.toggleConfPos=async function(k){
+  if(!confPos)return;const item=CHECKLIST_CONV.find(i=>i.k===k);if(!item)return;
+  const ref=confPos,depois=!ref.marc[k];ref.marc[k]=depois;renderConfPos();
+  try{
+    await updateDoc(doc(db,'leads',ref.id),{[`checklistConversao.${k}`]:depois,
+      log:arrayUnion({user:currentUser?.nome||'—',note:`Conferência da conversão: "${item.label}" ${depois?'marcado':'desmarcado'}.`,ts:new Date().toISOString(),statusChange:null})});
+  }catch(e){ref.marc[k]=!depois;renderConfPos();showToast('Erro: '+e.message,'error');}
+};
+window.fecharConfPos=function(){
+  const m=document.getElementById('modal-conf-pos');if(m)m.style.display='none';
+  const id=confPos?.id;confPos=null;
+  if(id&&editingLeadId===id)renderChecklistLead();
+};
 function linhaConfPendente(l,mostrarAtendente){
   const its=itensChecklist(l),falta=faltasConferencia(l),d=getDataFechamento(l),atr=conferenciaAtrasada(l);
   return `<div class="cp-li ${atr?'atrasada':''}" onclick="abrirLeadConfPend('${l.id}')">
@@ -2402,13 +2468,14 @@ function linhaConfPendente(l,mostrarAtendente){
   </div>`;
 }
 window.abrirLeadConfPend=function(id){const m=document.getElementById('modal-conf-pend');if(m)m.style.display='none';openLead(id);};
-window.abrirConfPendentes=function(){
+window.abrirConfPendentes=function(filtro){
   const isG=currentUser?.role==='gestora';
-  const lista=conversoesPendentes(isG?null:currentUser?.nome);
+  const esc=filtro==='escaladas';
+  const lista=conversoesPendentes(isG?null:currentUser?.nome).filter(l=>!esc||conferenciaEscalada(l));
   let m=document.getElementById('modal-conf-pend');
   if(!m){m=document.createElement('div');m.id='modal-conf-pend';m.className='modal-overlay';m.onclick=e=>{if(e.target===m)m.style.display='none';};document.body.appendChild(m);}
-  m.innerHTML=`<div class="modal-box" style="max-width:760px"><div class="modal-head"><span class="modal-title">📁 Conversões com conferência pendente (${lista.length})</span><button class="modal-close" onclick="document.getElementById('modal-conf-pend').style.display='none'">✕</button></div>
-    <div class="modal-body" style="padding-bottom:1.2rem"><div class="cp-intro">Contratos convertidos desde 20/10/2026 em que ainda falta algum item da conferência. Fica em vermelho depois de 1 dia. Clique para abrir o lead e marcar os itens.</div>
+  m.innerHTML=`<div class="modal-box" style="max-width:760px"><div class="modal-head"><span class="modal-title">📁 ${esc?'Conferências paradas há mais de 2 dias úteis':'Conversões com conferência pendente'} (${lista.length})</span><button class="modal-close" onclick="document.getElementById('modal-conf-pend').style.display='none'">✕</button></div>
+    <div class="modal-body" style="padding-bottom:1.2rem"><div class="cp-intro">Contratos convertidos desde 20/10/2026 em que ainda falta algum item da conferência. Fica em vermelho depois de 1 dia útil. Clique para abrir o lead e marcar os itens.</div>
     ${lista.length?`<div class="cp-lista">${lista.map(l=>linhaConfPendente(l,isG)).join('')}</div>`:'<div class="aa-msg ok">Nenhuma conferência pendente. Tudo em dia! 🎉</div>'}</div></div>`;
   m.style.display='flex';
 };
@@ -3162,7 +3229,7 @@ function renderAutoauditoriaArea(){
   const cp=conversoesPendentes(currentUser.nome);
   if(cp.length){
     const atr=cp.some(conferenciaAtrasada);
-    html+=`<div class="cp-card ${atr?'atrasada':''}"><div class="aa-banner-titulo">📁 Conferência pendente (${cp.length})</div><div class="cp-card-sub">${atr?'Tem conversão esperando há mais de 1 dia. ':''}Crie a pasta, salve os documentos e marque os itens no lead. Este aviso some quando tudo estiver marcado.</div><div class="cp-lista">${cp.map(l=>linhaConfPendente(l,false)).join('')}</div></div>`;
+    html+=`<div class="cp-card ${atr?'atrasada':''}"><div class="aa-banner-titulo">📁 Conferência pendente (${cp.length})</div><div class="cp-card-sub">${atr?'Tem conversão fora do prazo de 1 dia útil. ':''}Crie a pasta, salve os documentos e marque os itens no lead. Este aviso some quando tudo estiver marcado.</div><div class="cp-lista">${cp.map(l=>linhaConfPendente(l,false)).join('')}</div></div>`;
   }
   el.innerHTML=html;
 }
@@ -3303,14 +3370,15 @@ function calcAlertaMeta(agora){
   const ligUrgentes=ligNaoConf.filter(c=>(dtCompromisso(c)-agora)<=3600000).length;
   const aaAtraso=pend.filter(c=>c.tipo==='autoauditoria'&&agora>prazoAutoauditoria(c)).length;
   const confPend=conversoesPendentes(null);
-  return{...r,avaliar,pctRitmo,nivel,ritmoDia,projecao,porDia,tarefas24,ligNaoConf:ligNaoConf.length,ligUrgentes,aaAtraso,semana:calcSemanaMeta(agora),confPend:confPend.length,confAtras:confPend.filter(conferenciaAtrasada).length};
+  return{...r,avaliar,pctRitmo,nivel,ritmoDia,projecao,porDia,tarefas24,ligNaoConf:ligNaoConf.length,ligUrgentes,aaAtraso,semana:calcSemanaMeta(agora),confEsc:confPend.filter(conferenciaEscalada).length,semDados:conversoesSemDados().length};
 }
 function htmlAlertaMeta(a,noTopo){
   const ops=[];
   if(a.tarefas24)ops.push(`<button class="ma-op vermelho" onclick="irParaAgenda(null)">📋 ${a.tarefas24} tarefa${a.tarefas24>1?'s':''} vencida${a.tarefas24>1?'s':''} há +24h</button>`);
   if(a.ligNaoConf)ops.push(`<button class="ma-op ${a.ligUrgentes?'vermelho':'amarelo'}" onclick="irParaAgenda('__LIGACOES__')">📞 ${a.ligNaoConf} ligaç${a.ligNaoConf>1?'ões':'ão'} da Dra. não confirmada${a.ligNaoConf>1?'s':''}${a.ligUrgentes?` (${a.ligUrgentes} em menos de 1h)`:''}</button>`);
   if(a.aaAtraso)ops.push(`<button class="ma-op vermelho" onclick="switchTab('autoauditorias')">🪞 ${a.aaAtraso} autoauditoria${a.aaAtraso>1?'s':''} em atraso</button>`);
-  if(a.confPend)ops.push(`<button class="ma-op ${a.confAtras?'vermelho':'amarelo'}" onclick="abrirConfPendentes()">📁 ${a.confPend} conversõ${a.confPend>1?'es':'ão'} com conferência pendente</button>`);
+  if(a.confEsc)ops.push(`<button class="ma-op vermelho" onclick="abrirConfPendentes('escaladas')">📁 ${a.confEsc} conferência${a.confEsc>1?'s':''} parada${a.confEsc>1?'s':''} há +2 dias úteis</button>`);
+  if(a.semDados)ops.push(`<button class="ma-op amarelo" onclick="abrirConversoesSemDados()">💰 ${a.semDados} conversõ${a.semDados>1?'es':'ão'} sem data ou honorários</button>`);
   const opsHtml=ops.length?`<div class="ma-ops">${ops.join('')}</div>`:'';
   const ocultar=noTopo?`<button class="ma-ocultar" onclick="ocultarAlertaMetaHoje()" title="Ocultar só hoje">Ocultar hoje ✕</button>`:'';
   const auditoria=typeof window.abrirAuditoria==='function'?`<button class="ma-btn" onclick="abrirAuditoria()">📑 Gerar auditoria</button>`:'';
@@ -4398,8 +4466,13 @@ function renderKanban(){
         return;
       }
       if(status==='CONTRATO FECHADO'){
-        const ok=confirm(`Confirmar fechamento de contrato para "${l.name||'Sem Nome'}"?\n\nDepois de mover, abra o card e preencha honorários e data de fechamento.`);
-        if(!ok)return;
+        // A conversão só vale ao salvar o card com data de fechamento e valor dos honorários
+        openLead(lid);
+        document.getElementById('f-status').value='CONTRATO FECHADO';
+        toggleHonorariosField();
+        marcarFaltasConversao(true);
+        showToast('Para registrar a conversão, preencha a data de fechamento e o valor dos honorários e clique em Salvar.','warn',6000);
+        return;
       }
       await updateDoc(doc(db,'leads',lid),{status,log:arrayUnion({user:currentUser?.nome||'—',note:`Status → ${status}`,ts:new Date().toISOString(),statusChange:status})});
       showToast(`Movido → ${STATUS_META[status].label}`);
@@ -4491,6 +4564,14 @@ function renderTable(){
 }
 
 // ─── LEAD MODAL ───
+// Destaca em vermelho data de fechamento e honorários que faltam (retorna o texto do que falta)
+function marcarFaltasConversao(focar){
+  const dfEl=document.getElementById('f-data-fechamento'),hEl=document.getElementById('f-honorarios');
+  const faltaData=!dfEl.value,faltaHon=!(parseFloat(hEl.value)>0);
+  dfEl.classList.toggle('campo-erro',faltaData);hEl.classList.toggle('campo-erro',faltaHon);
+  if(focar&&(faltaData||faltaHon))(faltaData?dfEl:hEl).focus();
+  return faltaData&&faltaHon?'a data de fechamento e o valor dos honorários':faltaData?'a data de fechamento':faltaHon?'o valor dos honorários':'';
+}
 window.openLead=function(id){
   // Always reset save button and cancel pending timers when opening any lead
   const btnR=document.getElementById('btn-salvar-lead');
@@ -4507,6 +4588,8 @@ window.openLead=function(id){
   verificarNove();
   document.getElementById('f-status').value  =l?.status||'';
   document.getElementById('f-status').classList.remove('campo-erro');
+  document.getElementById('f-data-fechamento').classList.remove('campo-erro');
+  document.getElementById('f-honorarios').classList.remove('campo-erro');
   document.getElementById('f-tipo').value    =servicoDoLead(l);
   atualizarSelectCampanha(true,l?.campaign||'');
   document.getElementById('f-assignee').value=l?.assignee||currentUser?.nome||'';
@@ -4661,6 +4744,10 @@ window.saveLead=async function(){
     return falhaSalvar('Falta escolher o status do lead. Selecione o status para poder salvar.');
   }
   if(tempos.erro)return falhaSalvar(tempos.erro);
+  if(status==='CONTRATO FECHADO'){
+    const falta=marcarFaltasConversao(true);
+    if(falta)return falhaSalvar(`Para registrar a conversão, preencha ${falta}.`);
+  }
   if(status==='CONTRATO FECHADO'&&dataFechamentoVal&&dataFutura(new Date(dataFechamentoVal+'T12:00:00')))
     return falhaSalvar('A data de fechamento do contrato não pode ser uma data futura.');
   // Cancelamento sem erro (ex.: fechou a janela de justificativa)
@@ -4712,7 +4799,7 @@ window.saveLead=async function(){
           ?[{user:currentUser?.nome||assignee,note:note||`Lead cadastrado já como ${statusNovo}`,ts:new Date().toISOString(),statusChange:statusNovo}]
           :(note?[{user:currentUser?.nome||assignee,note,ts:new Date().toISOString(),statusChange:null}]:[]);
       if(pedidoNovo)logNovo.push(logPedido(pedidoNovo));
-      await addDoc(collection(db,'leads'),{
+      const novoRef=await addDoc(collection(db,'leads'),{
         name,phone,campaign,status:statusNovo,tipo,servico,assignee,currentNote:note,
         nextFollowup:Timestamp.fromDate(d),dataParto,dataPrimeiroContato,etapaFollowup:0,valorHonorarios,
         ...camposTempo,
@@ -4724,6 +4811,7 @@ window.saveLead=async function(){
       clearTimeout(safetyTimer);clearTimeout(window._saveTimer);window._saveTimer=null;
       showToast(pedidoNovo?'🔐 Lead criado. O contrato fechado aguarda liberação da gestora.':'Lead criado! FUP 24h agendado.',pedidoNovo?'warn':'success',pedidoNovo?5000:3500);
       closeLead();
+      if(statusNovo==='CONTRATO FECHADO')abrirConfPosConversao(novoRef.id,name,tipo,{});
     }else{
       const existing=allLeads.find(l=>l.id===editingLeadId);
       const statusChanged=existing?.status&&existing.status!==status;
@@ -4783,6 +4871,7 @@ window.saveLead=async function(){
         const stEl=document.getElementById('f-status');if(stEl){stEl.value=existing.status;toggleHonorariosField();}
         const dfEl=document.getElementById('f-data-fechamento');if(dfEl)dfEl.value=existingFechamentoVal;
       }else showToast('✅ Salvo!');
+      if(stMudou&&status==='CONTRATO FECHADO')abrirConfPosConversao(editingLeadId,name,tipo,existing?.checklistConversao||{});
       if(btn){btn.textContent='✅ Salvo!';btn.style.background='#10B981';btn.style.borderColor='#10B981';}
       document.getElementById('f-note').value='';
       if(currentTab==='indicacao') setTimeout(renderIndicacao, 300);
@@ -8302,6 +8391,20 @@ body.light-theme .tel-aviso-sug{color:#1A1D2E}
 /* Varredura de duplicados */
 .btn-hdr-dup{border-color:rgba(239,68,68,.55)!important;color:#F87171!important;background:rgba(239,68,68,.08)!important;font-weight:700}
 .btn-hdr-dup:hover{background:rgba(239,68,68,.16)!important}
+.btn-hdr-conf{border-color:rgba(245,166,35,.6)!important;color:#F5A623!important;background:rgba(245,166,35,.1)!important;font-weight:700}
+.btn-hdr-conf:hover{background:rgba(245,166,35,.18)!important}
+.btn-hdr-conf.r{border-color:rgba(239,68,68,.6)!important;color:#F87171!important;background:rgba(239,68,68,.1)!important}
+.btn-hdr-conf.r:hover{background:rgba(239,68,68,.18)!important}
+.obrig-conv{font-size:.58rem;font-weight:700;color:#F5A623;background:rgba(245,166,35,.12);border-radius:999px;padding:.05rem .45rem;margin-left:.3rem;vertical-align:middle;text-transform:none;letter-spacing:0}
+.cpp-cliente{font-size:1rem;font-weight:800;color:#F1F3F9;margin-bottom:.25rem}
+.cpp-sub{font-size:.8rem;color:#9CA3AF;line-height:1.55;margin-bottom:1rem}
+.cpp-chips{flex-direction:column;align-items:stretch}
+.cpp-chips .cc-chip{text-align:left;font-size:.8rem;padding:.6rem .9rem;border-radius:10px}
+.cpp-rodape{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-top:1.1rem}
+.cpp-cont{font-size:.72rem;font-weight:800;color:#F5A623;background:rgba(245,166,35,.12);border-radius:999px;padding:.2rem .65rem}
+.cpp-cont.ok{color:#10B981;background:rgba(16,185,129,.14)}
+body.light-theme .cpp-cliente{color:#1A1D2E}
+body.light-theme .cpp-sub{color:#4B5563}
 .dup-box{max-width:680px}
 .dup-intro{font-size:.76rem;color:#9CA3AF;line-height:1.5;margin-bottom:.9rem}
 .dup-grupo{border:1px solid #1E2235;border-radius:10px;margin-bottom:.75rem;overflow:hidden}
@@ -8524,7 +8627,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04a</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04b</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8533,6 +8636,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <input type="file" id="import-file" accept=".xlsx" style="display:none" onchange="importarExcel(this)"/>
       <button class="btn-hdr" onclick="fazerBackup()" title="Backup completo">💾</button>
       <button class="btn-hdr" onclick="document.getElementById('import-file').click()">⬆ Importar</button>
+      <button class="btn-hdr btn-hdr-conf" id="btn-hdr-conf" onclick="abrirConfPendentes()" style="display:none">📁 0 conferências pendentes</button>
       <button class="btn-hdr btn-hdr-lib" id="btn-hdr-liberacoes" onclick="abrirPainelLiberacoes()" style="display:none" title="Pedidos das atendentes aguardando sua liberação">🔐 0 liberações</button>
       <button class="btn-hdr btn-hdr-dup" id="btn-hdr-duplicados" onclick="abrirDuplicados()" style="display:none" title="Leads cadastrados mais de uma vez com o mesmo telefone">🔁 0 duplicados</button>
       <button class="btn-hdr btn-hdr-aud" id="btn-hdr-auditoria" onclick="abrirAuditoria()" style="display:none" title="Abrir a auditoria do mês">📑 Auditoria</button>
@@ -8698,7 +8802,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04a</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04b</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -8835,8 +8939,8 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <div class="f-group"><label class="f-label">⏱ Tempo de resposta</label><div id="tempo-resposta-preview" class="tr-preview"></div></div>
         <div class="f-group" id="parto-row"><label class="f-label">📅 Data Prevista do Parto</label><input id="f-parto" class="f-input" type="date"/></div>
         <div class="f-group" id="honorarios-row">
-          <label class="f-label">💰 Valor dos Honorários (R$)</label>
-          <input id="f-honorarios" class="f-input" type="number" placeholder="Ex: 1600" step="0.01" min="0" oninput="calcHonorarios()"/>
+          <label class="f-label">💰 Valor dos Honorários (R$) <span class="obrig-conv">obrigatório</span></label>
+          <input id="f-honorarios" class="f-input" type="number" placeholder="Ex: 1600" step="0.01" min="0" oninput="this.classList.remove('campo-erro');calcHonorarios()"/>
           <div class="honor-calc" id="honor-calc-preview"></div>
         </div>
         <div class="f-group" id="beneficio-row" style="display:none">
@@ -8848,8 +8952,8 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
           </select>
         </div>
         <div class="f-group" id="fechamento-row" style="display:none">
-          <label class="f-label">📅 Data de Fechamento do Contrato</label>
-          <input id="f-data-fechamento" class="f-input" type="date" title="Data em que o contrato foi efetivamente fechado"/>
+          <label class="f-label">📅 Data de Fechamento do Contrato <span class="obrig-conv">obrigatório</span></label>
+          <input id="f-data-fechamento" class="f-input" type="date" onchange="this.classList.remove('campo-erro')" oninput="this.classList.remove('campo-erro')" title="Data em que o contrato foi efetivamente fechado"/>
         </div>
         <div class="f-group full" id="checklist-conv-row" style="display:none">
           <label class="f-label">✅ Conferência da conversão</label>
