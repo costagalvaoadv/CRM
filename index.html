@@ -914,7 +914,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-04b';
+const APP_VERSAO='2026-12-04c';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -2401,18 +2401,25 @@ function conferenciaAtrasada(l){const d=getDataFechamento(l);return !!d&&Date.no
 // Passou de 2 dias úteis: sobe para o alerta da gestora
 function conferenciaEscalada(l){const d=getDataFechamento(l);return !!d&&Date.now()>fimPrazoDiasUteis(d,CONF_ESCALA_DU);}
 // Conversões registradas sem data de fechamento ou sem valor de honorários (limpeza do histórico, só gestora)
+function faltasDadosConversao(l){
+  const f=[];
+  if(servicoDoLead(l)==='SM'&&!l.dataParto)f.push('Data prevista do parto');
+  if(!l.dataFechamentoContrato)f.push('Data de fechamento');
+  if(!(parseFloat(l.valorHonorarios)>0))f.push('Valor dos honorários');
+  return f;
+}
 function conversoesSemDados(){
-  return allLeads.filter(l=>l.status==='CONTRATO FECHADO'&&(!l.dataFechamentoContrato||!(parseFloat(l.valorHonorarios)>0)))
+  return allLeads.filter(l=>l.status==='CONTRATO FECHADO'&&faltasDadosConversao(l).length)
     .sort((a,b)=>(getDataFechamento(b)||0)-(getDataFechamento(a)||0));
 }
 window.abrirConversoesSemDados=function(){
   const lista=conversoesSemDados();
   let m=document.getElementById('modal-sem-dados');
   if(!m){m=document.createElement('div');m.id='modal-sem-dados';m.className='modal-overlay';m.onclick=e=>{if(e.target===m)m.style.display='none';};document.body.appendChild(m);}
-  m.innerHTML=`<div class="modal-box" style="max-width:760px"><div class="modal-head"><span class="modal-title">💰 Conversões sem data ou honorários (${lista.length})</span><button class="modal-close" onclick="document.getElementById('modal-sem-dados').style.display='none'">✕</button></div>
-    <div class="modal-body" style="padding-bottom:1.2rem"><div class="cp-intro">Leads em Contrato Fechado sem a data de fechamento ou sem o valor dos honorários. Clique para abrir o lead, preencher e salvar. Cada um sai da lista assim que for completado.</div>
-    ${lista.length?`<div class="cp-lista">${lista.map(l=>{const d=getDataFechamento(l);const falta=[];if(!l.dataFechamentoContrato)falta.push('Data de fechamento');if(!(parseFloat(l.valorHonorarios)>0))falta.push('Valor dos honorários');
-      return `<div class="cp-li" onclick="abrirLeadSemDados('${l.id}')"><div class="cp-li-h"><b>${escHtml(l.name||'Sem nome')}</b><span class="cp-at">${escHtml(l.assignee||'Sem atendente')}</span><span class="cp-data">convertido em ${d?dataCurta(localDateStr(d)):'—'}</span>${l.liberacaoPendente?'<span class="cp-data">🔐 aguardando liberação</span>':''}<span class="cp-abrir">Abrir ›</span></div><div class="cp-falta">Falta: ${falta.map(t=>`<span>${t}</span>`).join('')}</div></div>`;}).join('')}</div>`:'<div class="aa-msg ok">Todas as conversões estão com data e honorários. 🎉</div>'}</div></div>`;
+  m.innerHTML=`<div class="modal-box" style="max-width:760px"><div class="modal-head"><span class="modal-title">💰 Conversões com dados faltando (${lista.length})</span><button class="modal-close" onclick="document.getElementById('modal-sem-dados').style.display='none'">✕</button></div>
+    <div class="modal-body" style="padding-bottom:1.2rem"><div class="cp-intro">Leads em Contrato Fechado sem a data de fechamento, sem o valor dos honorários ou, no Salário-Maternidade, sem a data prevista do parto. Clique para abrir o lead, preencher e salvar. Cada um sai da lista assim que for completado.</div>
+    ${lista.length?`<div class="cp-lista">${lista.map(l=>{const d=getDataFechamento(l);const falta=faltasDadosConversao(l);
+      return `<div class="cp-li" onclick="abrirLeadSemDados('${l.id}')"><div class="cp-li-h"><b>${escHtml(l.name||'Sem nome')}</b><span class="cp-at">${escHtml(l.assignee||'Sem atendente')}</span><span class="cp-data">convertido em ${d?dataCurta(localDateStr(d)):'—'}</span>${l.liberacaoPendente?'<span class="cp-data">🔐 aguardando liberação</span>':''}<span class="cp-abrir">Abrir ›</span></div><div class="cp-falta">Falta: ${falta.map(t=>`<span>${t}</span>`).join('')}</div></div>`;}).join('')}</div>`:'<div class="aa-msg ok">Todas as conversões estão com os dados completos. 🎉</div>'}</div></div>`;
   m.style.display='flex';
 };
 window.abrirLeadSemDados=function(id){const m=document.getElementById('modal-sem-dados');if(m)m.style.display='none';openLead(id);};
@@ -3378,7 +3385,7 @@ function htmlAlertaMeta(a,noTopo){
   if(a.ligNaoConf)ops.push(`<button class="ma-op ${a.ligUrgentes?'vermelho':'amarelo'}" onclick="irParaAgenda('__LIGACOES__')">📞 ${a.ligNaoConf} ligaç${a.ligNaoConf>1?'ões':'ão'} da Dra. não confirmada${a.ligNaoConf>1?'s':''}${a.ligUrgentes?` (${a.ligUrgentes} em menos de 1h)`:''}</button>`);
   if(a.aaAtraso)ops.push(`<button class="ma-op vermelho" onclick="switchTab('autoauditorias')">🪞 ${a.aaAtraso} autoauditoria${a.aaAtraso>1?'s':''} em atraso</button>`);
   if(a.confEsc)ops.push(`<button class="ma-op vermelho" onclick="abrirConfPendentes('escaladas')">📁 ${a.confEsc} conferência${a.confEsc>1?'s':''} parada${a.confEsc>1?'s':''} há +2 dias úteis</button>`);
-  if(a.semDados)ops.push(`<button class="ma-op amarelo" onclick="abrirConversoesSemDados()">💰 ${a.semDados} conversõ${a.semDados>1?'es':'ão'} sem data ou honorários</button>`);
+  if(a.semDados)ops.push(`<button class="ma-op amarelo" onclick="abrirConversoesSemDados()">💰 ${a.semDados} conversõ${a.semDados>1?'es':'ão'} com dados faltando</button>`);
   const opsHtml=ops.length?`<div class="ma-ops">${ops.join('')}</div>`:'';
   const ocultar=noTopo?`<button class="ma-ocultar" onclick="ocultarAlertaMetaHoje()" title="Ocultar só hoje">Ocultar hoje ✕</button>`:'';
   const auditoria=typeof window.abrirAuditoria==='function'?`<button class="ma-btn" onclick="abrirAuditoria()">📑 Gerar auditoria</button>`:'';
@@ -4471,7 +4478,7 @@ function renderKanban(){
         document.getElementById('f-status').value='CONTRATO FECHADO';
         toggleHonorariosField();
         marcarFaltasConversao(true);
-        showToast('Para registrar a conversão, preencha a data de fechamento e o valor dos honorários e clique em Salvar.','warn',6000);
+        {const falta=marcarFaltasConversao(false);showToast(`Para registrar a conversão, preencha ${falta||'os dados da conversão'} e clique em Salvar.`,'warn',6000);}
         return;
       }
       await updateDoc(doc(db,'leads',lid),{status,log:arrayUnion({user:currentUser?.nome||'—',note:`Status → ${status}`,ts:new Date().toISOString(),statusChange:status})});
@@ -4566,11 +4573,17 @@ function renderTable(){
 // ─── LEAD MODAL ───
 // Destaca em vermelho data de fechamento e honorários que faltam (retorna o texto do que falta)
 function marcarFaltasConversao(focar){
-  const dfEl=document.getElementById('f-data-fechamento'),hEl=document.getElementById('f-honorarios');
-  const faltaData=!dfEl.value,faltaHon=!(parseFloat(hEl.value)>0);
-  dfEl.classList.toggle('campo-erro',faltaData);hEl.classList.toggle('campo-erro',faltaHon);
-  if(focar&&(faltaData||faltaHon))(faltaData?dfEl:hEl).focus();
-  return faltaData&&faltaHon?'a data de fechamento e o valor dos honorários':faltaData?'a data de fechamento':faltaHon?'o valor dos honorários':'';
+  const dfEl=document.getElementById('f-data-fechamento'),hEl=document.getElementById('f-honorarios'),pEl=document.getElementById('f-parto');
+  const ehSM=document.getElementById('f-tipo')?.value==='SM';
+  const faltas=[];
+  const faltaData=!dfEl.value,faltaHon=!(parseFloat(hEl.value)>0),faltaParto=ehSM&&!pEl.value;
+  dfEl.classList.toggle('campo-erro',faltaData);hEl.classList.toggle('campo-erro',faltaHon);pEl.classList.toggle('campo-erro',faltaParto);
+  if(faltaParto)faltas.push({el:pEl,txt:'a data prevista do parto'});
+  if(faltaData)faltas.push({el:dfEl,txt:'a data de fechamento'});
+  if(faltaHon)faltas.push({el:hEl,txt:'o valor dos honorários'});
+  if(focar&&faltas.length)faltas[0].el.focus();
+  const t=faltas.map(f=>f.txt);
+  return t.length>1?t.slice(0,-1).join(', ')+' e '+t[t.length-1]:(t[0]||'');
 }
 window.openLead=function(id){
   // Always reset save button and cancel pending timers when opening any lead
@@ -4590,6 +4603,7 @@ window.openLead=function(id){
   document.getElementById('f-status').classList.remove('campo-erro');
   document.getElementById('f-data-fechamento').classList.remove('campo-erro');
   document.getElementById('f-honorarios').classList.remove('campo-erro');
+  document.getElementById('f-parto').classList.remove('campo-erro');
   document.getElementById('f-tipo').value    =servicoDoLead(l);
   atualizarSelectCampanha(true,l?.campaign||'');
   document.getElementById('f-assignee').value=l?.assignee||currentUser?.nome||'';
@@ -6355,6 +6369,7 @@ window.toggleHonorariosField=function(){
   const rowB=document.getElementById('beneficio-row');
   const rowF=document.getElementById('fechamento-row');
   const isClosed=status==='CONTRATO FECHADO';
+  const obP=document.getElementById('obrig-parto');if(obP)obP.style.display=isClosed?'inline':'none';
   if(row)row.style.display=isClosed?'flex':'none';
   if(rowB)rowB.style.display=isClosed?'flex':'none';
   if(rowF){
@@ -8627,7 +8642,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04b</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04c</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8802,7 +8817,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04b</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04c</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -8937,7 +8952,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <div class="f-group"><label class="f-label">🕐 Hora da chegada do lead <span class="tr-obrig">*</span></label><input id="f-hora-chegada" class="f-input" type="time" title="Hora em que a mensagem do lead chegou no WhatsApp" oninput="atualizarPreviewTempo()"/></div>
         <div class="f-group"><label class="f-label">🙋 Início do atendimento humano <span class="tr-obrig">*</span></label><input id="f-inicio-atend" class="f-input" type="datetime-local" title="Data e hora em que a atendente respondeu o lead" oninput="atualizarPreviewTempo()"/></div>
         <div class="f-group"><label class="f-label">⏱ Tempo de resposta</label><div id="tempo-resposta-preview" class="tr-preview"></div></div>
-        <div class="f-group" id="parto-row"><label class="f-label">📅 Data Prevista do Parto</label><input id="f-parto" class="f-input" type="date"/></div>
+        <div class="f-group" id="parto-row"><label class="f-label">📅 Data Prevista do Parto <span class="obrig-conv" id="obrig-parto" style="display:none">obrigatório na conversão</span></label><input id="f-parto" class="f-input" type="date" onchange="this.classList.remove('campo-erro')" oninput="this.classList.remove('campo-erro')"/></div>
         <div class="f-group" id="honorarios-row">
           <label class="f-label">💰 Valor dos Honorários (R$) <span class="obrig-conv">obrigatório</span></label>
           <input id="f-honorarios" class="f-input" type="number" placeholder="Ex: 1600" step="0.01" min="0" oninput="this.classList.remove('campo-erro');calcHonorarios()"/>
