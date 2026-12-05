@@ -388,9 +388,14 @@ function renderEquipe(){
 // ─── LEADS ───
 function startLeadsListener(){
   const q=query(collection(db,'leads'),orderBy('createdAt','desc'));
-  onSnapshot(q,snap=>{allLeads=snap.docs.map(d=>({id:d.id,...d.data()}));leadsCarregados=true;renderAll();agendarSyncTarefas();});
+  onSnapshot(q,snap=>{allLeads=snap.docs.map(d=>({id:d.id,...d.data()}));leadsCarregados=true;agendarRenderAll();agendarSyncTarefas();});
 }
+// Várias atualizações em sequência (abertura do sistema, salvamentos da equipe) viram uma redesenhada só.
+// Os dados (allLeads) chegam na hora; só o desenho da tela espera um instante.
+let renderAllTimer=null;
+function agendarRenderAll(){clearTimeout(renderAllTimer);renderAllTimer=setTimeout(()=>{renderAllTimer=null;renderAll();},120);}
 function renderAll(){
+  if(renderAllTimer){clearTimeout(renderAllTimer);renderAllTimer=null;}
   atualizarLiberacoes();
   atualizarBotaoDuplicados();
   atualizarBotaoConferencia();
@@ -706,7 +711,9 @@ function renderFollowups(){
 
   stagesContainer.innerHTML=ALL_STAGES.map(stage=>{
     const stageleads=stageMap[stage]||[];
-    const stageAgendados=agendadosMap[stage]||[];
+    const stageAgendadosTodos=(agendadosMap[stage]||[]).sort((a,b)=>(tsToDate(a.nextFollowup)||0)-(tsToDate(b.nextFollowup)||0));
+    const limAg=fuAgLimite[stage]||FU_AGENDADOS_POR_ETAPA;
+    const stageAgendados=stageAgendadosTodos.slice(0,limAg);
     const overdueCount=stageleads.filter(l=>{
       const d=l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup);
       return d<todayStart;
@@ -725,7 +732,7 @@ function renderFollowups(){
           :`<div class="fu-stage-empty">Nenhum pendente</div>`}
         ${stageAgendados.length?`
           <div class="fu-agendados-sep">
-            <span>📅 Agendados (${stageAgendados.length})</span>
+            <span>📅 Agendados (${stageAgendadosTodos.length})</span>
           </div>
           ${stageAgendados.map(l=>{
             const fu=l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup);
@@ -744,11 +751,15 @@ function renderFollowups(){
               <div class="fua-data">📅 ${formatDate(fu)}</div>
               ${wa?`<a href="https://wa.me/${wa}" target="_blank" class="btn-wa-xs" onclick="event.stopPropagation()" style="margin-top:.3rem">WhatsApp</a>`:''}
             </div>`;
-          }).join('')}`:''}
+          }).join('')}
+          ${stageAgendadosTodos.length>limAg?`<button type="button" class="k-mais" onclick="fuMostrarMaisAgendados('${stage}')">Ver mais ${Math.min(FU_AGENDADOS_POR_ETAPA,stageAgendadosTodos.length-limAg)} de ${stageAgendadosTodos.length-limAg} agendados</button>`:''}`:''}
       </div>
     </div>`;
   }).join('');
 }
+const FU_AGENDADOS_POR_ETAPA=20;
+const fuAgLimite={};
+window.fuMostrarMaisAgendados=function(st){fuAgLimite[st]=(fuAgLimite[st]||FU_AGENDADOS_POR_ETAPA)+FU_AGENDADOS_POR_ETAPA;renderFollowups();};
 
 function fuCard(l,todayStart){
   const fu=l.nextFollowup?.toDate?l.nextFollowup.toDate():new Date(l.nextFollowup);
@@ -914,7 +925,7 @@ function mergeCfg(d){
 }
 let cfgComercial=mergeCfg({});
 // ── Controle de versão: quem estiver com versão antiga para de sincronizar e recebe aviso para atualizar ──
-const APP_VERSAO='2026-12-04c';
+const APP_VERSAO='2026-12-04d';
 let versaoRemota=null,avisoVersaoTimer=null;
 function versaoDesatualizada(){return !!versaoRemota&&versaoRemota>APP_VERSAO;}
 function startVersaoListener(){
@@ -944,7 +955,7 @@ function mostrarAvisoVersao(){
 function startConfigListener(){
   onSnapshot(doc(db,'config','comercial'),snap=>{
     cfgComercial=mergeCfg(snap.exists()?snap.data():{});
-    if(allLeads.length)renderAll();
+    if(allLeads.length)agendarRenderAll();
   },()=>{});
 }
 
@@ -2996,7 +3007,7 @@ function aaFormFalha(f,i){
   if(f.tipo==='inconsistente'){
     return `<div class="aa-fix">
       <label>Data de fechamento <input type="date" id="aa-df-${i}" class="f-input" value="${l.dataFechamentoContrato?toDateInput(l.dataFechamentoContrato):''}"/></label>
-      <label>Honorários (R$) <input type="number" id="aa-hon-${i}" class="f-input" min="0" step="0.01" value="${l.valorHonorarios||''}"/></label>
+      <label>Honorários (R$) <input type="text" inputmode="decimal" autocomplete="off" id="aa-hon-${i}" class="f-input" placeholder="Ex: 1.600,00" oninput="mascaraValor(this,event)" onblur="fecharValor(this)" value="${l.valorHonorarios?formatValorBR(l.valorHonorarios):''}"/></label>
       <button class="btn-done" onclick="aaCorrigirFechamento(${i},'${l.id}')">💾 Salvar</button></div>`;
   }
   if(f.tipo==='parado')return `<div class="aa-fix"><button class="btn-lead" style="width:auto" onclick="aaAbrirLead('${l.id}')">📋 Abrir lead e retomar o contato</button></div>`;
@@ -3105,7 +3116,7 @@ window.aaComplementarNota=async function(i,leadId,ts){
 };
 window.aaCorrigirFechamento=async function(i,leadId){
   const l=allLeads.find(x=>x.id===leadId);if(!l)return;
-  const dv=document.getElementById('aa-df-'+i)?.value,hv=parseFloat(document.getElementById('aa-hon-'+i)?.value);
+  const dv=document.getElementById('aa-df-'+i)?.value,hv=parseValorBR(document.getElementById('aa-hon-'+i)?.value);
   if(!dv||!(hv>0))return showToast('Preencha a data de fechamento e o valor dos honorários','error');
   if(dataFutura(new Date(dv+'T12:00:00')))return showToast('A data de fechamento não pode ser uma data futura','error');
   const antesD=l.dataFechamentoContrato?formatDate(tsToDate(l.dataFechamentoContrato)):'—',antesH=l.valorHonorarios||'—';
@@ -4439,6 +4450,10 @@ window.confirmarDecisao=async function(decisao){
 // ─── KANBAN ───
 function normStr(s){return(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();}
 window.filtrarKanban=function(){renderKanban();};
+// Kanban desenha os 60 mais recentes de cada coluna (o total aparece no topo; a busca procura em todos)
+const KANBAN_POR_COLUNA=60;
+const kanbanLimite={};
+window.kanbanMostrarMais=function(st){kanbanLimite[st]=(kanbanLimite[st]||KANBAN_POR_COLUNA)+KANBAN_POR_COLUNA;renderKanban();};
 function renderKanban(){
   const el=document.getElementById('kanban-search');
   const rawQ=el?el.value.trim():'';
@@ -4457,10 +4472,15 @@ function renderKanban(){
     });
   }
   leadsToRender.forEach(l=>{if(cols[l.status])cols[l.status].push(l);});
+  // Contratos mais recentes primeiro pela data do fechamento; desqualificados pelo último contato
+  cols['CONTRATO FECHADO'].sort((a,b)=>(getDataFechamento(b)||0)-(getDataFechamento(a)||0));
+  cols['DESQUALIFICADO'].sort((a,b)=>(tsToDate(b.lastContact)||0)-(tsToDate(a.lastContact)||0));
   Object.keys(cols).forEach(status=>{
     const el=document.getElementById('col-'+status);if(!el)return;
     document.getElementById('col-count-'+status).textContent=cols[status].length;
-    el.innerHTML=cols[status].length===0?`<div class="col-empty">Nenhum lead</div>`:cols[status].map(l=>kanbanCard(l)).join('');
+    const lim=kanbanLimite[status]||KANBAN_POR_COLUNA,tot=cols[status].length;
+    el.innerHTML=tot===0?`<div class="col-empty">Nenhum lead</div>`:cols[status].slice(0,lim).map(l=>kanbanCard(l)).join('')
+      +(tot>lim?`<button type="button" class="k-mais" onclick="kanbanMostrarMais('${status}')">Mostrar mais ${Math.min(KANBAN_POR_COLUNA,tot-lim)} de ${tot-lim} restantes</button>`:'');
     el.ondragover=e=>{e.preventDefault();el.classList.add('drag-over');};
     el.ondragleave=()=>el.classList.remove('drag-over');
     el.ondrop=async e=>{
@@ -4576,7 +4596,7 @@ function marcarFaltasConversao(focar){
   const dfEl=document.getElementById('f-data-fechamento'),hEl=document.getElementById('f-honorarios'),pEl=document.getElementById('f-parto');
   const ehSM=document.getElementById('f-tipo')?.value==='SM';
   const faltas=[];
-  const faltaData=!dfEl.value,faltaHon=!(parseFloat(hEl.value)>0),faltaParto=ehSM&&!pEl.value;
+  const faltaData=!dfEl.value,faltaHon=!(parseValorBR(hEl.value)>0),faltaParto=ehSM&&!pEl.value;
   dfEl.classList.toggle('campo-erro',faltaData);hEl.classList.toggle('campo-erro',faltaHon);pEl.classList.toggle('campo-erro',faltaParto);
   if(faltaParto)faltas.push({el:pEl,txt:'a data prevista do parto'});
   if(faltaData)faltas.push({el:dfEl,txt:'a data de fechamento'});
@@ -4621,7 +4641,7 @@ window.openLead=function(id){
   document.getElementById('f-data-fechamento').value=l?.dataFechamentoContrato?toDateInput(l.dataFechamentoContrato):'';
   document.getElementById('f-data-fechamento').max=localDateStr(new Date());
   renderLiberacaoBanner(l);
-  document.getElementById('f-honorarios').value=l?.valorHonorarios||'';
+  document.getElementById('f-honorarios').value=l?.valorHonorarios?formatValorBR(l.valorHonorarios):'';
   document.getElementById('f-beneficio').value=l?.beneficioConcedido||'';
   togglePartoField();
   toggleHonorariosField();
@@ -4739,7 +4759,7 @@ window.saveLead=async function(){
   const note    =document.getElementById('f-note').value.trim();
   const partoVal=document.getElementById('f-parto').value;
   const dataParto=partoVal?Timestamp.fromDate(new Date(partoVal+'T12:00:00')):null;
-  const valorHonorarios=parseFloat(document.getElementById('f-honorarios')?.value)||null;
+  const valorHonorarios=parseValorBR(document.getElementById('f-honorarios')?.value)||null;
   const beneficioConcedido=document.getElementById('f-beneficio')?.value||null;
   const dataContatoVal=document.getElementById('f-data-contato')?.value;
   const dataPrimeiroContato=dataContatoVal?Timestamp.fromDate(new Date(dataContatoVal+'T12:00:00')):null;
@@ -6347,18 +6367,49 @@ window.setEstPeriodoCustom=function(){
   if(estDataIni&&estDataFim)renderEstrategia();
 };
 
+// ── Valor em reais com pontos e vírgula automáticos (ex.: 1.600,00) ──
+function parseValorBR(v){
+  if(typeof v==='number')return v;
+  let t=String(v??'').trim().replace(/[R$\s]/g,'');
+  if(!t)return NaN;
+  if(t.includes(','))t=t.replace(/\./g,'').replace(',','.');
+  else if(/^\d{1,3}(\.\d{3})+$/.test(t))t=t.replace(/\./g,'');
+  return parseFloat(t);
+}
+function formatValorBR(v){
+  const n=typeof v==='number'?v:parseValorBR(v);
+  return isFinite(n)?n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}):'';
+}
+window.mascaraValor=function(el,ev){
+  let v=el.value;
+  // colou "1600.50": o ponto é a vírgula dos centavos
+  if(ev?.inputType==='insertFromPaste'&&!v.includes(',')&&/^\s*R?\$?\s*\d+\.\d{1,2}\s*$/.test(v))v=v.replace('.',',');
+  // digitou ponto no fim (hábito do teclado numérico): vira a vírgula dos centavos
+  else if(ev?.data==='.'&&v.endsWith('.')&&!v.includes(','))v=v.slice(0,-1)+',';
+  const pos=Math.min(el.selectionStart??v.length,v.length);
+  const antes=v.slice(0,pos).replace(/[^\d,]/g,'').length;
+  const limpo=v.replace(/[^\d,]/g,'');
+  const iv=limpo.indexOf(',');
+  let inteiro=(iv>=0?limpo.slice(0,iv):limpo).replace(/^0+(?=\d)/,'');
+  const dec=iv>=0?limpo.slice(iv+1).replace(/,/g,'').slice(0,2):null;
+  if(dec!==null&&!inteiro)inteiro='0';
+  const novo=inteiro.replace(/\B(?=(\d{3})+(?!\d))/g,'.')+(dec!==null?','+dec:'');
+  el.value=novo;
+  let c=0,p=0;while(p<novo.length&&c<antes){if(/[\d,]/.test(novo[p]))c++;p++;}
+  try{if(document.activeElement===el)el.setSelectionRange(p,p);}catch(e){}
+};
+window.fecharValor=function(el){el.value=el.value.trim()?formatValorBR(el.value):'';};
 // ── Honorarios modal ──
 window.calcHonorarios=function(){
-  const val=parseFloat(document.getElementById('f-honorarios')?.value)||0;
+  const val=parseValorBR(document.getElementById('f-honorarios')?.value)||0;
   const tipo=document.getElementById('f-tipo')?.value||'SM';
   const el=document.getElementById('honor-calc-preview');
   if(!el)return;
   if(!val){el.textContent='';return;}
   if(tipo==='SM'){
-    const parc=(val/4).toFixed(2);
-    el.textContent=`4x de R$ ${parc} • Primeira parcela em ~4 meses`;
+    el.textContent=`4x de R$ ${formatValorBR(val/4)} • Primeira parcela em ~4 meses`;
   } else {
-    el.textContent=`Pagamento único de R$ ${val.toFixed(2)} • Previsão em ~9 meses`;
+    el.textContent=`Pagamento único de R$ ${formatValorBR(val)} • Previsão em ~9 meses`;
   }
 };
 
@@ -6939,8 +6990,10 @@ function toDateInput(ts){
 }
 function formatPhone(p){if(!p)return '';return '55'+p.replace(/\D/g,'').replace(/^55/,'').replace(/^0/,'');}
 function normalizePhone(p){if(!p)return '';return p.replace(/\D/g,'').replace(/^55/,'').replace(/^0/,'');}
-function formatDate(d){return d?new Date(d).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'}):'—';}
-function formatDatetime(d){return d?new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';}
+const FMT_DATA=new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'2-digit',year:'2-digit'});
+const FMT_DATAHORA=new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+function formatDate(d){if(!d)return '—';const x=new Date(d);return isNaN(x)?'Invalid Date':FMT_DATA.format(x);}
+function formatDatetime(d){if(!d)return '—';const x=new Date(d);return isNaN(x)?'Invalid Date':FMT_DATAHORA.format(x);}
 let toastFila=[],toastAtivo=false,toastTimer=null;
 function showToast(msg,type='success',duration=3500,big=false){
   // Erros e avisos grandes passam na frente; a fila guarda no máximo 6 avisos
@@ -7188,6 +7241,9 @@ body.light-theme .ag-lead-suggestion:hover{background:#E2E5EE}
 .k-col-count{font-size:.65rem;font-weight:700;background:#1E2235;border-radius:999px;padding:.08rem .45rem;color:#9CA3AF}
 .k-col-body{padding:.5rem;display:flex;flex-direction:column;gap:.45rem;overflow-y:auto;max-height:500px;min-height:50px;scrollbar-width:thin;scrollbar-color:#1E2235 transparent}
 .col-empty{padding:1.25rem;text-align:center;color:#2A2F45;font-size:.75rem}
+.k-mais{font-family:'Inter',sans-serif;font-size:.7rem;font-weight:700;color:#7B93FA;background:rgba(79,110,247,.08);border:1px dashed rgba(79,110,247,.45);border-radius:8px;padding:.45rem .6rem;cursor:pointer;margin-top:.2rem;width:100%}
+.k-mais:hover{background:rgba(79,110,247,.16)}
+body.light-theme .k-mais{color:#3B5BDB;background:#EEF1FE;border-color:#B4C2F8}
 .k-card{background:#1A1D2E;border:1px solid #2A2F45;border-radius:8px;padding:.7rem;cursor:grab;transition:all .15s;display:flex;flex-direction:column;gap:.35rem}
 .k-card:hover{border-color:#4F6EF7;transform:translateY(-1px)}
 .k-card.dragging{opacity:.4;transform:scale(.97)}
@@ -8642,7 +8698,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
 </div>
 <div id="screen-app" style="display:none;flex-direction:column;min-height:100vh">
   <header>
-    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04c</span></div>
+    <div class="h-brand">COSTA GALVÃO | CRM <span class="h-versao" title="Versão do sistema. Confira se é a mais recente depois de cada atualização.">versão 2026-12-04d</span></div>
     <div class="h-center"><div id="online-users"></div></div>
     <div class="h-right">
       <div class="h-user"><span class="h-user-name" id="header-name">—</span><span class="h-user-role" id="header-role">—</span></div>
@@ -8817,7 +8873,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
       <div class="chart-card" id="fora-exp-card" style="margin-bottom:1rem"></div>
       <div class="chart-card" id="funil-diag-card" style="margin-bottom:1rem">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem;margin-bottom:.85rem">
-          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04c</span></div>
+          <div class="chart-title" style="margin-bottom:0">🔍 Diagnóstico do Funil <span style="font-size:.55rem;font-weight:400;color:#3A3F55" title="Versão do arquivo, para conferir se o navegador carregou a última atualização">build 2026-12-04d</span></div>
           <div class="funil-diag-comp-controls">
             <span class="funil-diag-vs">Mês A</span>
             <input type="month" id="funil-mes-a" class="rel-date funil-comp-date" onchange="renderFunilDiagnostico()" oninput="renderFunilDiagnostico()">
@@ -8955,7 +9011,7 @@ body.light-theme .ct-semfu{color:#B45309}body.light-theme .ct-semfu strong{color
         <div class="f-group" id="parto-row"><label class="f-label">📅 Data Prevista do Parto <span class="obrig-conv" id="obrig-parto" style="display:none">obrigatório na conversão</span></label><input id="f-parto" class="f-input" type="date" onchange="this.classList.remove('campo-erro')" oninput="this.classList.remove('campo-erro')"/></div>
         <div class="f-group" id="honorarios-row">
           <label class="f-label">💰 Valor dos Honorários (R$) <span class="obrig-conv">obrigatório</span></label>
-          <input id="f-honorarios" class="f-input" type="number" placeholder="Ex: 1600" step="0.01" min="0" oninput="this.classList.remove('campo-erro');calcHonorarios()"/>
+          <input id="f-honorarios" class="f-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Ex: 1.600,00" oninput="this.classList.remove('campo-erro');mascaraValor(this,event);calcHonorarios()" onblur="fecharValor(this);calcHonorarios()"/>
           <div class="honor-calc" id="honor-calc-preview"></div>
         </div>
         <div class="f-group" id="beneficio-row" style="display:none">
